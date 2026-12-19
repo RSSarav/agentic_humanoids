@@ -305,6 +305,10 @@ class GroundReachCfg(AHModel):
     ik_random_starts: int = Field(default=256, ge=0)  # seeded random arm poses tried besides the clip's / standing / forward
     joint_margin_rad: float = Field(default=0.05, ge=0.0)  # the IK keeps the arm this far inside its hard joint limits
     waist_yaw_max_rad: float = Field(default=0.6, ge=0.0, le=1.2)  # the IK may turn the torso (waist yaw) up to this far either way (0: arm only)
+    collision_scene: str | None = "assets/sim_robot/*/scene.xml"  # MuJoCo model for the arms' self-collision check (newest match; None: unchecked)
+    max_arm_penetration_m: float = Field(default=0.005, ge=0.0)  # an arm may overlap the legs / torso at most this deep in the planned clip
+    arm_arrival_fractions: list[float] = Field(default_factory=lambda: [1.0, 0.7, 0.4])  # arm at its pre-grasp shape after this part of the crouch
+    off_arm_steps_rad: list[float] = Field(default_factory=lambda: [0.0, 0.3, 0.6, 0.9])  # other arm's rest shapes: elbow out / arm forward by these
     approach_m: float = Field(default=0.08, ge=0.0)  # final straight approach along the fingers (wrist x) onto the grasp
     approach_s: float = Field(default=1.5, gt=0.0, le=5.0)  # ... over this long on the robot
     balance_passes: int = Field(default=2, ge=1, le=4)  # re-balance after the arm IK (the arm moves the CoM)

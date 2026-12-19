@@ -253,3 +253,84 @@ def test_kincheck_reports_floor_and_object_contacts_and_parks_objects_by_joint_i
     r = kinematic_contacts(mujoco.MjModel.from_xml_string(_TOY), q, rp, rq, joint_names=["left_knee_joint"],
                            park={box_joint: [5.0, 5.0, 0.5, 1.0, 0.0, 0.0, 0.0]})  # fmt: skip
     assert r["objects"]["frames"] == 0 and r["floor"]["frames"] == 1
+
+
+class _FakeCollision:
+    """Stands in for kincheck.ArmCollision: ``rule(q (N, 29), hand) -> depth (N,)``."""
+
+    def __init__(self, rule):
+        self.rule, self.calls = rule, 0
+
+    def depth(self, q, root_pos, root_quat, hand):
+        self.calls += 1
+        d = np.asarray(self.rule(np.atleast_2d(np.asarray(q, float)), hand), float)
+        k = int(d.argmax())
+        return d, (("thigh", f"{hand}_arm", round(float(d[k]), 4), k) if d[k] > 0 else None)
+
+
+def test_plan_with_a_clear_collision_model_keeps_dreamcontrols_arm_paths():
+    m = demo_dc_clip()
+    g = load_motion_config().ground_reach
+    p0, R0 = planted_pose(m, "right")
+    col = _FakeCollision(lambda q, hand: np.zeros(len(q)))
+    plan = plan_ground_clip(m, p0 + [0.02, 0.0, -0.03], "right", R0, g, collision=col)
+    ac = plan.report["arm_collision"]
+    assert plan.ok and col.calls > 0
+    assert (ac["way_in"], ac["way_out"], ac["at_grasp_m"], plan.report["off_arm_collision"]["path"]) == ("offset", "offset", 0.0, "dreamcontrol")
+    unchecked = plan_ground_clip(m, p0 + [0.02, 0.0, -0.03], "right", R0, g)
+    assert unchecked.ok and unchecked.report["arm_collision"].startswith("not checked")
+    assert np.allclose(unchecked.motion.q, plan.motion.q)      # a clear model changes nothing
+
+
+def test_plan_refuses_an_arm_inside_the_body_and_names_where():
+    m = demo_dc_clip()
+    g = load_motion_config().ground_reach
+    p0, R0 = planted_pose(m, "right")
+    plan = plan_ground_clip(m, p0 + [0.02, 0.0, -0.03], "right", R0, g, collision=_FakeCollision(lambda q, hand: np.full(len(q), 0.03)))
+    why = [r for r in plan.reasons if r.startswith("self-collision")]
+    assert not plan.ok and len(why) == 4                         # at the grasp, way in, way out, the other arm
+    assert "30 mm inside the body at the grasp" in why[0] and "limit 5 mm" in why[0] and "the left arm" in why[3]
+
+
+def test_plan_takes_another_way_in_and_a_rest_shape_for_the_other_arm_when_the_first_ones_collide():
+    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
+
+    m = demo_dc_clip()
+    g = load_motion_config().ground_reach
+    p0, R0 = planted_pose(m, "right")
+    free = plan_ground_clip(m, p0 + [0.02, 0.0, -0.03], "right", R0, g)
+    ri, li = ArmChain("right", np.zeros(3)).arm_idx, ArmChain("left", np.zeros(3)).arm_idx
+    c = free.report["pregrasp_frame"]
+    offset_in = np.asarray(free.motion.q, float)[c // 2, ri]     # the plain way in, half way down
+    roll0 = float(np.asarray(free.motion.q, float)[:, li[1]].max())
+
+    def rule(q, hand):
+        if hand == "right":                                      # 'collides' exactly on the plain way in
+            return 0.02 * (np.abs(q[:, ri] - offset_in).max(axis=1) < 1e-6)
+        return 0.02 * (q[:, li[1]].max() < roll0 + 0.2) * np.ones(len(q))   # the left elbow must move out 0.2 rad
+
+    plan = plan_ground_clip(m, p0 + [0.02, 0.0, -0.03], "right", R0, g, collision=_FakeCollision(rule))
+    ac, oc = plan.report["arm_collision"], plan.report["off_arm_collision"]
+    assert plan.ok, plan.reasons
+    assert ac["way_in"] == "blend@1" and ac["way_in_m"] == 0.0 and ac["way_out"] == "offset"
+    assert oc["dreamcontrol_m"] == 0.02 and oc["path"] == "rest(roll 0.3, pitch 0)" and oc["rest_m"] == 0.0
+    assert plan.report["ik_residual_m"] <= g.ik_tol_m            # the grasp itself is untouched
+
+
+def test_arm_collision_measures_only_the_arm_against_the_rest_of_the_robot():
+    mujoco = pytest.importorskip("mujoco")
+    from agentic_humanoids.taskloop.motion.kincheck import ArmCollision
+
+    xml = """<mujoco><worldbody><body name="pelvis" pos="0 0 1"><freejoint name="floating_base_joint"/>
+      <geom type="box" size=".1 .1 .2"/>
+      <body name="left_knee_link" pos=".3 0 -.1"><geom type="capsule" size=".04" fromto="0 -.3 0 0 .3 0"/></body>
+      <body name="right_shoulder_pitch_link" pos="0 -.2 .15"><joint name="right_shoulder_pitch_joint" axis="0 1 0"/>
+        <geom type="capsule" size=".03" fromto="0 0 0 0 0 -.4"/>
+        <body name="right_elbow_link" pos="0 0 -.2"><geom type="sphere" size=".05"/></body></body></body>
+      <body name="box" pos=".3 -.2 .9"><freejoint/><geom type="box" size=".05 .05 .05"/></body>
+    </worldbody></mujoco>"""
+    col = ArmCollision(mujoco.MjModel.from_xml_string(xml), ["right_shoulder_pitch_joint"])
+    rp, rq = np.tile([0.0, 0.0, 1.0], (3, 1)), np.tile([1.0, 0.0, 0.0, 0.0], (3, 1))
+    d, worst = col.depth(np.array([[0.0], [-0.9], [0.9]]), rp, rq, "right")
+    assert d[0] == 0.0 and d[2] == 0.0 and 0.03 < d[1] < 0.07    # only the forward swing reaches the 'knee'; the box
+    assert worst[:2] == ("left_knee_link", "right_shoulder_pitch_link") and worst[3] == 1   # (a world object) is parked

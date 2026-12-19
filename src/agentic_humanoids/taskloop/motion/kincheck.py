@@ -31,7 +31,7 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["kinematic_contacts", "check_motion_in_scene"]
+__all__ = ["kinematic_contacts", "check_motion_in_scene", "ArmCollision", "find_scene"]
 
 
 def _root_body(m: Any, b: int) -> int:
@@ -162,3 +162,126 @@ def check_motion_in_scene(scene_xml: str, motion: Any, *, park_box: bool = True)
         park = {i: [5.0 + 2.0 * k, 5.0, 0.5, 1.0, 0.0, 0.0, 0.0] for k, i in enumerate(free)} if park_box else None
         res[mode] = kinematic_contacts(model, q, rp, rq, joint_names=joints, all_pairs=mode == "all_pairs", park=park)
     return res
+
+
+def find_scene(pattern: str | None) -> str | None:
+    """Newest file matching ``pattern`` (a glob, relative to the repository root unless absolute), or None.
+
+    Example:
+        >>> find_scene(None) is None and find_scene("assets/no_such_dir/*/scene.xml") is None
+        True
+    """
+    import glob
+    import os
+    from pathlib import Path
+
+    from agentic_humanoids.common.runs import repo_root
+
+    if not pattern:
+        return None
+    hits = glob.glob(pattern if os.path.isabs(pattern) else str(Path(repo_root()) / pattern))
+    return max(hits, key=os.path.getmtime) if hits else None
+
+
+class ArmCollision:
+    """How deep one arm (``<hand>_shoulder_pitch_link`` and everything below it: forearm, wrist, hand, fingers) is
+    inside the rest of the robot, pose by pose, with EVERY geom pair tested (the sim excludes hand-leg contacts, so the
+    physics would let the fingers pass through a knee; a planned reach must not). Pairs that already overlap in the
+    ``standing`` pose (model artefacts between neighbouring links) are ignored. World objects are parked away.
+
+    ``model``: a ``mujoco.MjModel`` (changed in place: use a fresh one); ``joint_names``: the joints of ``q``'s columns.
+
+    Example (a torso box, a 'leg' capsule in front of it and an arm that swings forward into the leg):
+        >>> import mujoco, numpy as np
+        >>> xml = '''<mujoco><worldbody><body name="pelvis" pos="0 0 1"><freejoint name="floating_base_joint"/>
+        ...   <geom type="box" size=".1 .1 .2"/>
+        ...   <body name="left_knee_link" pos=".3 0 -.1"><geom type="capsule" size=".04" fromto="0 -.3 0 0 .3 0"/></body>
+        ...   <body name="right_shoulder_pitch_link" pos="0 -.2 .15"><joint name="right_shoulder_pitch_joint" axis="0 1 0"/>
+        ...   <geom type="capsule" size=".03" fromto="0 0 0 0 0 -.4"/></body></body></worldbody></mujoco>'''
+        >>> col = ArmCollision(mujoco.MjModel.from_xml_string(xml), ["right_shoulder_pitch_joint"])
+        >>> rp = np.tile([0.0, 0, 1], (2, 1)); rq = np.tile([1.0, 0, 0, 0], (2, 1))
+        >>> d, worst = col.depth(np.array([[0.0], [-0.9]]), rp, rq, "right")
+        >>> d.round(3).tolist(), worst[:2]
+        ([0.0, 0.07], ('left_knee_link', 'right_shoulder_pitch_link'))
+    """
+
+    def __init__(self, model: Any, joint_names: list[str], *, standing: Any | None = None, free_joint: str = "floating_base_joint",
+                 robot_root: str = "pelvis", tol_m: float = 1e-4) -> None:  # fmt: skip
+        import mujoco
+
+        self._mj, self.m, self.d, self.tol = mujoco, model, mujoco.MjData(model), float(tol_m)
+        m = model
+        robot = _root_body(m, int(m.body(robot_root).id))
+        self.is_robot = np.array([b != 0 and _root_body(m, b) == robot for b in range(m.nbody)])
+        rg = np.flatnonzero(self.is_robot[m.geom_bodyid])
+        m.geom_contype[rg] = 1
+        m.geom_conaffinity[rg] = 1
+        m.exclude_signature[:] = 0
+        self.bname = [m.body(b).name for b in range(m.nbody)]
+        self.adr = [int(m.joint(n).qposadr[0]) for n in joint_names]
+        base = m.joint(free_joint)
+        self.a0 = int(base.qposadr[0])
+        self.park = [int(m.jnt_qposadr[i]) for i in range(m.njnt)
+                     if m.jnt_type[i] == mujoco.mjtJoint.mjJNT_FREE and i != int(base.id)]  # fmt: skip
+        self._arm: dict[str, np.ndarray] = {}
+        self.baseline: set[tuple[int, int]] = set()
+        if standing is not None:
+            q, rp, rq = standing
+            self.baseline = {k for k, _ in self._pairs(np.asarray(q, float), np.asarray(rp, float), np.asarray(rq, float))}
+
+    @classmethod
+    def from_scene(cls, scene_xml: str, standing: Any | None = None) -> ArmCollision:
+        """Of the sim robot's ``scene.xml`` (29 G1 joints in MuJoCo order); ``standing`` = (q, root_pos, root_quat)."""
+        import mujoco
+
+        from agentic_humanoids.schemas.g1 import G1_JOINT_NAMES
+
+        return cls(mujoco.MjModel.from_xml_path(str(scene_xml)), list(G1_JOINT_NAMES), standing=standing)
+
+    def _arm_bodies(self, hand: str) -> np.ndarray:
+        if hand not in self._arm:
+            top = int(self.m.body(f"{hand}_shoulder_pitch_link").id)
+            inside = np.zeros(self.m.nbody, bool)
+            for b in range(self.m.nbody):
+                a = b
+                while a != 0 and a != top:
+                    a = int(self.m.body_parentid[a])
+                inside[b] = a == top
+            self._arm[hand] = inside
+        return self._arm[hand]
+
+    def _pairs(self, q: np.ndarray, rp: np.ndarray, rq: np.ndarray) -> list[tuple[tuple[int, int], float]]:
+        mj, m, d = self._mj, self.m, self.d
+        mj.mj_resetData(m, d)
+        for k, a in enumerate(self.park):
+            d.qpos[a : a + 7] = [5.0 + 2.0 * k, 5.0, 0.5, 1.0, 0.0, 0.0, 0.0]
+        d.qpos[self.a0 : self.a0 + 3] = rp
+        d.qpos[self.a0 + 3 : self.a0 + 7] = rq
+        d.qpos[self.adr] = q
+        mj.mj_forward(m, d)
+        out = []
+        for i in range(d.ncon):
+            c = d.contact[i]
+            if c.dist >= -self.tol:
+                continue
+            b1, b2 = int(m.geom_bodyid[c.geom1]), int(m.geom_bodyid[c.geom2])
+            if self.is_robot[b1] and self.is_robot[b2]:
+                out.append(((min(b1, b2), max(b1, b2)), float(-c.dist)))
+        return out
+
+    def depth(self, q: Any, root_pos: Any, root_quat: Any, hand: str) -> tuple[np.ndarray, tuple[str, str, float, int] | None]:
+        """Deepest penetration (m) of ``hand``'s arm into a robot body outside that arm for each pose of ``q`` (N, J),
+        ``root_pos`` (N, 3), ``root_quat`` (N, 4 wxyz), and the worst pair ``(body, body, depth_m, pose index)`` (None
+        when nothing overlaps). Example: see the class docstring."""
+        q, rp, rq = (np.atleast_2d(np.asarray(x, float)) for x in (q, root_pos, root_quat))
+        arm = self._arm_bodies(hand)
+        dep = np.zeros(len(q))
+        worst: tuple[str, str, float, int] | None = None
+        for t in range(len(q)):
+            for (b1, b2), pen in self._pairs(q[t], rp[t], rq[t]):
+                if arm[b1] == arm[b2] or (b1, b2) in self.baseline:
+                    continue
+                dep[t] = max(dep[t], pen)
+                if worst is None or pen > worst[2]:
+                    worst = (*sorted((self.bname[b1], self.bname[b2])), round(pen, 4), t)
+        return dep, worst

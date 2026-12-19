@@ -345,7 +345,8 @@ class DreamControlGenerator:
         from agentic_humanoids.motiongen.service.client import local_motion_path
         from agentic_humanoids.schemas import load_npz, save_npz
         from agentic_humanoids.schemas.api import MotionRequest
-        from agentic_humanoids.taskloop.motion.ground import dc_aim_rb, export_slowed, mirror_clip, plan_ground_clip, reach_part, wrist_rotation_rb
+        from agentic_humanoids.taskloop.motion.ground import (dc_aim_rb, export_slowed, load_arm_collision, mirror_clip, plan_ground_clip,
+                                                              reach_part, wrist_rotation_rb)  # fmt: skip
 
         g = self.mc.ground_reach
         hand = spec.hand or g.arm
@@ -361,6 +362,11 @@ class DreamControlGenerator:
         if tip is None:
             msgs.append("no grasp_tip_m: the Inspire palm centre goes to target_rb (a planned pinch needs the plan's pinch "
                         "point and wrist orientation: taskloop.motion.ground.ground_spec_fields(plan))")  # fmt: skip
+        if not hasattr(self, "_arm_collision"):
+            self._arm_collision = await asyncio.to_thread(load_arm_collision, g)
+        col = self._arm_collision
+        if col is None:
+            msgs.append(f"no collision model ({g.collision_scene}): the arms are not checked against the legs / torso")
         mirrored = hand != g.arm  # DreamControl's ground pick is right-handed: a left grasp plays the mirrored clip
         if mirrored:
             msgs.append(f"{hand} hand: DreamControl generates the {g.arm}-hand mirror (aim y {aim[1]:+.3f} -> {-aim[1]:+.3f}); "
@@ -390,7 +396,7 @@ class DreamControlGenerator:
             if mirrored:
                 m = mirror_clip(m)
             f0 = g.slow_down_factors[0]
-            plan = await asyncio.to_thread(plan_ground_clip, m, goal, hand, R, g, time_scale=f0,
+            plan = await asyncio.to_thread(plan_ground_clip, m, goal, hand, R, g, time_scale=f0, collision=col,
                                            hand_model=self.cfg.generation.ik.hand_model, tip=tip, approach_m=spec.standoff_m)  # fmt: skip
             if not plan.ok:
                 msgs.append(f"seed {seed}: " + "; ".join(plan.reasons))

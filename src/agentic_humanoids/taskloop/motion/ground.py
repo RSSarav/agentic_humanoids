@@ -49,7 +49,7 @@ from agentic_humanoids.schemas.motion import Phase
 from agentic_humanoids.taskloop.motion.config import GroundReachCfg
 
 __all__ = ["wrist_rotation_rb", "mirror_clip", "planted_pose", "dc_aim_rb", "plan_ground_clip", "GroundPlan", "reach_part", "rise_part", "planted_palm",
-           "palm_pose_rb", "com_margin", "demo_dc_clip", "export_slowed", "ground_spec_fields", "HAND_MODEL"]  # fmt: skip
+           "palm_pose_rb", "com_margin", "demo_dc_clip", "export_slowed", "ground_spec_fields", "load_arm_collision", "HAND_MODEL"]  # fmt: skip
 
 HAND_MODEL = "configs/real/inspire_hand_model.yaml"
 _WAIST_YAW = 12  # index of waist_yaw_joint in the 29 joints (MuJoCo order)
@@ -233,17 +233,78 @@ def _rebalance(m: CanonicalMotion, hand: str, plant_cfg: Any, wm: float, wo: flo
     return m.copy(q=q.astype(np.float32), root_pos=rp, root_quat=rq), bal
 
 
+def _depth(col: Any, q: np.ndarray, P: CanonicalMotion, idx: np.ndarray, arm: np.ndarray, frames: np.ndarray, hand: str) -> tuple[float, Any]:
+    """Deepest penetration of ``hand``'s arm into the rest of the robot over ``frames`` of ``P`` with joints ``idx``
+    replaced by ``arm`` (rows = ``frames``); ``(0.0, None)`` for no frames."""
+    if len(frames) == 0:
+        return 0.0, None
+    qf = q[frames].copy()
+    qf[:, idx] = arm
+    d, worst = col.depth(qf, np.asarray(P.root_pos, float)[frames], np.asarray(P.root_quat, float)[frames], hand)
+    return float(d.max()), (None if worst is None else (*worst[:3], int(frames[worst[3]])))
+
+
+def _transits(arm0: np.ndarray, c: int, hold: int, start: int, q_pre: np.ndarray, q_g: np.ndarray,
+              fracs: list[float]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:  # fmt: skip
+    """Candidate arm paths INTO the pre-grasp joints ``q_pre`` (rows = frames 0 .. c - 1) and OUT of the grasp joints
+    ``q_g`` (rows = frames c + hold + 1 .. T - 1), by name, the plain one first:
+
+    * ``offset``: DreamControl's arm motion ``arm0`` plus the correction, faded in / out with the envelope;
+    * ``blend@f``: DreamControl's arm motion faded INTO the fixed joints, which are reached after the fraction ``f``
+      of the crouch (``f`` < 1: the arm is in its pre-grasp shape early and the crouch carries it down; on the way
+      out it keeps the grasp shape for the first ``1 - f`` of the stand-up);
+    * ``direct@f``: straight in joint space from the arm's pose at the start of the reach (out: to its last pose).
+
+    Example:
+        >>> a0 = np.zeros((20, 2)); i, o = _transits(a0, 10, 2, 2, np.ones(2), np.ones(2), [1.0, 0.5])
+        >>> list(i), i["offset"].shape, o["offset"].shape, i["blend@0.5"][6:].round(2).tolist()
+        (['offset', 'blend@1', 'direct@1', 'blend@0.5', 'direct@0.5'], (10, 2), (7, 2), [[1.0, 1.0], [1.0, 1.0], [1.0, 1.0], [1.0, 1.0]])
+    """
+    from agentic_humanoids.motiongen.ik.correct import envelope
+
+    T = len(arm0)
+    k0, n_out = c + hold + 1, max(1, T - (c + hold + 1))
+    start = min(start, c - 1)
+    w = envelope(T, c, start, 0, hold, n_out)[:, None]
+    ins = {"offset": arm0[:c] + w[:c] * (q_pre - arm0[c])}
+    outs = {"offset": arm0[k0:] + w[k0:] * (q_g - arm0[c + hold])}
+    held = arm0[np.minimum(np.arange(T), start)]  # the arm's pose at the start of the reach, kept
+    for f in fracs:
+        e = max(start + 1, int(round(start + f * (c - start))))  # the arm is at q_pre from this frame on
+        lag = int(round((1.0 - f) * n_out))  # ... and keeps q_g this long into the stand-up
+        wf = envelope(T, e, start, 0, (c - e) + hold + lag, max(1, n_out - lag))[:, None]
+        ins[f"blend@{f:g}"] = (1.0 - wf[:c]) * arm0[:c] + wf[:c] * q_pre
+        ins[f"direct@{f:g}"] = (1.0 - wf[:c]) * held[:c] + wf[:c] * q_pre
+        outs[f"blend@{f:g}"] = (1.0 - wf[k0:]) * arm0[k0:] + wf[k0:] * q_g
+        outs[f"direct@{f:g}"] = (1.0 - wf[k0:]) * arm0[-1] + wf[k0:] * q_g
+    return ins, outs
+
+
+def _clear_path(paths: dict[str, np.ndarray], depth: Any, tol: float) -> tuple[str, float, Any]:
+    """The first of ``paths`` whose ``depth(path) -> (m, worst pair)`` is within ``tol``, else the shallowest."""
+    best: tuple[str, float, Any] | None = None
+    for name, a in paths.items():
+        d, worst = depth(a)
+        if best is None or d < best[1]:
+            best = (name, d, worst)
+        if d <= tol:
+            break
+    assert best is not None
+    return best
+
+
 def _arm_trajectory(P: CanonicalMotion, c: int, hold: int, n_app: int, hand: str, tip: tuple[float, float, float], goal: np.ndarray,
-                    R_palm: np.ndarray, approach_m: float, g: GroundReachCfg, standing_q: Any) -> tuple[np.ndarray | None, dict[str, Any], list[str]]:  # fmt: skip
+                    R_palm: np.ndarray, approach_m: float, g: GroundReachCfg, standing_q: Any,
+                    col: Any = None) -> tuple[np.ndarray | None, dict[str, Any], list[str]]:  # fmt: skip
     """Arm joints (T, 7; + the waist yaw as an 8th column when ``waist_yaw_max_rad`` > 0) of ``hand`` over the
     planted clip ``P`` so the hand point ``tip`` is ``approach_m`` short of ``goal`` (back along the wrist x) at frame
     ``c``, moves straight onto it over ``n_app`` frames and stays there to ``c + hold``: static pose IK at
     the grasp (``pose_ik.arm_pose_ik``; the torso may turn up to ``waist_yaw_max_rad`` either way), the
-    straight approach (``pose_ik.line_ik``), and DreamControl's own arm / waist motion blended onto those poses with
-    the correction envelope (``motiongen.ik.correct.envelope``: 0 at the start of the reach, 1 at ``c``, back to 0
-    over the stand-up). Returns ``(joints or None, report, reasons)``."""
+    straight approach (``pose_ik.line_ik``), and DreamControl's own arm / waist motion blended onto those poses
+    (:func:`_transits`). With a collision model ``col`` (``kincheck.ArmCollision``) the grasp pose and the two
+    transits are the first ones that keep the arm out of the legs / torso (``max_arm_penetration_m``); a deeper
+    overlap is a reason. Returns ``(joints or None, report, reasons)``; None = the hand cannot get there at all."""
     from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
-    from agentic_humanoids.motiongen.ik.correct import envelope
     from agentic_humanoids.taskloop.motion.pose_ik import arm_pose_ik, line_ik
 
     ch = ArmChain(hand, np.asarray(tip, float), free_waist_yaw=g.waist_yaw_max_rad > 0)
@@ -268,44 +329,124 @@ def _arm_trajectory(P: CanonicalMotion, c: int, hold: int, n_app: int, hand: str
         return None, rep, [f"IK: the {hand} hand cannot reach the grasp with the planned orientation from this crouch: best miss "
                            f"{sol.pos_res_m * 1000:.0f} mm, {sol.rot_res_deg:.0f} deg (limits {g.ik_tol_m * 1000:g} mm, {g.rot_tol_deg:g} deg; "
                            f"0 of {sol.n_starts} IK starts converged)"]  # fmt: skip
-    q_g = sol.q[idx]
-    hold_arm = np.tile(q_g, (hold + 1, 1))  # frames c .. c + hold
-    q_pre = q_g
-    if n_app > 0 and approach_m > 0:
-        pre = goal - approach_m * R_palm[:, 0]
-        best: tuple[float, float, int] | None = None
-        for k, cand in enumerate(sol.candidates[: g.ik_approach_candidates]):  # the preferred grasp pose whose approach works
+    tol = g.max_arm_penetration_m
+    hold_frames = np.arange(c, c + hold + 1)
+    with_app = n_app > 0 and approach_m > 0
+    pre = goal - approach_m * R_palm[:, 0]
+    best: tuple[float, float, int] | None = None  # the straight approach closest to its line
+    pick: tuple[float, Any, np.ndarray, int] | None = None  # (depth, worst pair, hold joints, k) of the approach to use
+    n_tried = 0
+    for k, cand in enumerate(sol.candidates[: g.ik_approach_candidates]):  # preferred first: a reachable, clear approach
+        n_tried += 1
+        hold_arm = np.tile(cand[idx], (hold + 1, 1))  # frames c .. c + hold
+        if with_app:
             line, ep, er = line_ik(cand, hand, tip, Rc.T @ (goal - pc), Rc.T @ (pre - pc), Rc.T @ R_palm, n_app + 1,
                                    waist_yaw_max_rad=g.waist_yaw_max_rad, **kw)  # fmt: skip
             if best is None or ep.max() < best[0]:
                 best = (float(ep.max()), float(er.max()), k)
-            if ep.max() <= g.ik_tol_m and er.max() <= g.rot_tol_deg:
-                break
-        rep.update({"approach_m": round(float(approach_m), 4), "approach_frames": int(n_app), "approach_candidate": int(best[2]),
+            if ep.max() > g.ik_tol_m or er.max() > g.rot_tol_deg:
+                continue
+            hold_arm[: n_app + 1] = line[::-1][:, idx]  # pre-grasp at c, the grasp at c + n_app
+        d, worst = _depth(col, q, P, idx, hold_arm, hold_frames, hand) if col is not None else (0.0, None)
+        if pick is None or d < pick[0]:
+            pick = (d, worst, hold_arm, k)
+        if d <= tol:
+            break
+    if with_app:
+        rep.update({"approach_m": round(float(approach_m), 4), "approach_frames": int(n_app),
                     "approach_residual_m": round(best[0], 4), "approach_rot_deg": round(best[1], 2)})
-        if ep.max() > g.ik_tol_m or er.max() > g.rot_tol_deg:
-            return None, rep, [f"IK: the straight approach ({approach_m * 100:.0f} cm back along the fingers) leaves the arm's reach from "
-                               f"each of the {min(len(sol.candidates), g.ik_approach_candidates)} grasp poses found: best miss "
-                               f"{best[0] * 1000:.0f} mm, {best[1]:.0f} deg"]  # fmt: skip
-        q_g = cand[idx]
-        hold_arm = np.tile(q_g, (hold + 1, 1))
-        hold_arm[: n_app + 1] = line[::-1][:, idx]  # pre-grasp at c, the grasp at c + n_app
-        q_pre = line[-1][idx]
-        rep["waist_yaw_rad"] = round(float(cand[wy]), 4)
+    if pick is None:
+        return None, rep, [f"IK: the straight approach ({approach_m * 100:.0f} cm back along the fingers) leaves the arm's reach from "
+                           f"each of the {n_tried} grasp poses found: best miss {best[0] * 1000:.0f} mm, {best[1]:.0f} deg"]  # fmt: skip
+    d_hold, worst_hold, hold_arm, k = pick
+    q_pre, q_g = hold_arm[0], hold_arm[-1]
+    rep.update({"approach_candidate": int(k), "grasp_poses_tried": int(n_tried), "waist_yaw_rad": round(float(sol.candidates[k][wy]), 4)})
     start = next((int(ph.start) for ph in P.phases if ph.name == "reach"), 1)
-    w = envelope(T, c, min(start, c - 1), 0, hold, max(1, T - (c + hold + 1)))[:, None]
     arm0 = q[:, idx]
-    arm = arm0 + w * (q_pre - arm0[c])
-    arm[c : c + hold + 1] = hold_arm
-    arm[c + hold + 1 :] = arm0[c + hold + 1 :] + w[c + hold + 1 :] * (q_g - arm0[c + hold])
+    ins, outs = _transits(arm0, c, hold, start, q_pre, q_g, g.arm_arrival_fractions)
+    reasons: list[str] = []
+    if col is None:
+        n_in, n_out = "offset", "offset"
+        rep["arm_collision"] = "not checked (no collision model: ground_reach.collision_scene)"
+    else:
+        f_in, f_out = np.arange(0, c), np.arange(c + hold + 1, T)
+        n_in, d_in, worst_in = _clear_path(ins, lambda a: _depth(col, q, P, idx, a, f_in, hand), tol)
+        n_out, d_out, worst_out = _clear_path(outs, lambda a: _depth(col, q, P, idx, a, f_out, hand), tol)
+        rep["arm_collision"] = {"limit_m": tol, "at_grasp_m": round(d_hold, 4), "way_in_m": round(d_in, 4), "way_out_m": round(d_out, 4),
+                                "way_in": n_in, "way_out": n_out, "worst": {"at_grasp": worst_hold, "way_in": worst_in, "way_out": worst_out}}  # fmt: skip
+        for what, d, worst in (("at the grasp / its straight approach", d_hold, worst_hold), ("on the way to the pre-grasp", d_in, worst_in),
+                               ("on the way back up", d_out, worst_out)):  # fmt: skip
+            if d > tol:
+                reasons.append(f"self-collision: the {hand} arm is {d * 1000:.0f} mm inside the body {what} "
+                               f"({worst[0]} / {worst[1]}, frame {worst[3]}; limit {tol * 1000:g} mm)")  # fmt: skip
+    arm = np.concatenate([ins[n_in], hold_arm, outs[n_out]])
     clipped = np.clip(arm, ch.lower, ch.upper)
     rep["arm_limit_clip_rad"] = round(float(np.abs(clipped - arm).max()), 4)
-    return clipped, rep, []
+    return clipped, rep, reasons
+
+
+def _off_arm(out: CanonicalMotion, c: int, hold: int, hand: str, g: GroundReachCfg, standing_q: Any, col: Any) -> tuple[np.ndarray | None, dict[str, Any], list[str]]:
+    """The OTHER arm over the planted clip: DreamControl's own motion when it stays out of the legs / torso, else that
+    motion faded (over the crouch, back over the stand-up) into the first of a few rest shapes that does: the standing
+    arm, then the elbow moved out (shoulder roll) and the arm forward (shoulder pitch) in ``off_arm_steps_rad`` steps.
+    Returns ``(joints (T, 7) or None for no change, report, reasons)``."""
+    from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
+    from agentic_humanoids.motiongen.ik.correct import envelope
+
+    other = "left" if hand == "right" else "right"
+    idx = ArmChain(other, np.zeros(3)).arm_idx
+    q = np.asarray(out.q, float)
+    T = len(q)
+    frames = np.arange(T)
+    tol = g.max_arm_penetration_m
+    d0, worst0 = _depth(col, q, out, idx, q[:, idx], frames, other)
+    rep: dict[str, Any] = {"limit_m": tol, "dreamcontrol_m": round(d0, 4), "worst": worst0, "path": "dreamcontrol"}
+    if d0 <= tol:
+        return None, rep, []
+    start = min(next((int(ph.start) for ph in out.phases if ph.name == "reach"), 1), c - 1)
+    w = envelope(T, c, start, 0, hold, max(1, T - (c + hold + 1)))[:, None]
+    rest0 = np.asarray(standing_q, float)[idx]
+    sgn = 1.0 if other == "left" else -1.0  # shoulder roll: + moves the left elbow out, - the right
+    paths = {}
+    for roll in g.off_arm_steps_rad:
+        for pitch in g.off_arm_steps_rad:
+            r = rest0.copy()
+            r[0] -= pitch
+            r[1] += sgn * roll
+            paths[f"rest(roll {roll:g}, pitch {pitch:g})"] = (1.0 - w) * q[:, idx] + w * r
+    name, d, worst = _clear_path(paths, lambda a: _depth(col, q, out, idx, a, frames, other), tol)
+    rep.update({"path": name, "rest_m": round(d, 4), "worst": worst})
+    why = [] if d <= tol else [f"self-collision: the {other} arm is {d * 1000:.0f} mm inside the body ({worst[0]} / {worst[1]}, frame "
+                               f"{worst[3]}; limit {tol * 1000:g} mm) with each rest shape tried"]  # fmt: skip
+    return paths[name], rep, why
+
+
+def load_arm_collision(g: GroundReachCfg) -> Any:
+    """The collision model of ``ground_reach.collision_scene`` (the newest built sim robot scene; standing pose =
+    the controller's default joints as the baseline), or None when there is none / MuJoCo is missing (the planner then
+    says the arm was not checked).
+
+    Example:
+        >>> load_arm_collision(GroundReachCfg(collision_scene=None)) is None
+        True
+    """
+    from agentic_humanoids.taskloop.motion.kincheck import ArmCollision, find_scene
+
+    scene = find_scene(g.collision_scene)
+    if scene is None:
+        return None
+    try:
+        from agentic_humanoids.real.config import load_real_config
+
+        qd = np.asarray(load_real_config().export.controller_default_q_mj, float)
+        return ArmCollision.from_scene(scene, standing=(qd, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0]))
+    except ImportError:
+        return None
 
 
 def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, *,
                      time_scale: float = 2.0, hand_model: str = HAND_MODEL, plant_cfg: Any = None,
-                     tip: Any | None = None, approach_m: float | None = None) -> GroundPlan:  # fmt: skip
+                     tip: Any | None = None, approach_m: float | None = None, collision: Any = None) -> GroundPlan:  # fmt: skip
     """Plant + balance a DreamControl ground-pick clip and solve the reaching arm so the hand point ``tip``
     (``*_wrist_yaw_link`` frame; default the Inspire palm centre; the grasp plan's pinch point) ends at ``grasp_rb``
     with the wrist orientation ``R_palm``, arriving ``approach_m`` (default ``ground_reach.approach_m``; the grasp
@@ -315,6 +456,10 @@ def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np
     The pelvis, legs and timing are DreamControl's crouch (planted + balanced, ``real.planted``); the arm is
     DreamControl's own motion blended onto a static pose IK of the grasp (``_arm_trajectory``) - the IK does the
     reaching, because the balanced crouch leaves DreamControl's hand between the knees (README "Ground reach").
+    With ``collision`` (:func:`load_arm_collision`) both arms are kept out of the legs and the torso: the grasp pose
+    and the arm's way in / out are chosen clear (``report["arm_collision"]``), the other arm is moved to a rest shape
+    when DreamControl's motion puts it into a thigh (``report["off_arm_collision"]``), and an overlap deeper than
+    ``max_arm_penetration_m`` is a reason.
 
     ``report``: ``ik_delta_m`` (how far the IK moves the hand point from where the balanced clip had it),
     ``ik_residual_m`` / ``rot_err_deg`` (hand point and wrist vs the plan at the grasp frame, by FK on the result),
@@ -325,6 +470,15 @@ def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np
 
     Example: see the module docstring.
     """
+    from agentic_humanoids.motiongen.ik.blas_threads import limit_blas_threads
+
+    with limit_blas_threads(1):  # many small dense solves: OpenBLAS threads only thrash (motiongen.ik.blas_threads)
+        return _plan_ground_clip(m_dc, grasp_rb, hand, R_palm, g, time_scale, hand_model, plant_cfg, tip, approach_m, collision)
+
+
+def _plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np.ndarray, g: GroundReachCfg, time_scale: float,
+                      hand_model: str, plant_cfg: Any, tip: Any | None, approach_m: float | None, collision: Any) -> GroundPlan:  # fmt: skip
+    """:func:`plan_ground_clip` without the BLAS thread cap."""
     from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
     from agentic_humanoids.real.config import load_real_config
     from agentic_humanoids.real.planted import _feet, plant_feet
@@ -353,18 +507,28 @@ def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np
     reasons: list[str] = []
     idx = ArmChain(hand, np.asarray(tip, float), free_waist_yaw=g.waist_yaw_max_rad > 0).free_idx
     arm0 = np.asarray(P.q, float)[:, idx].copy()  # DreamControl's own arm (+ waist yaw) motion (planted)
+    off_idx = ArmChain("left" if hand == "right" else "right", np.zeros(3)).arm_idx
+    off0 = np.asarray(P.q, float)[:, off_idx].copy()
     out = P
     if delta > g.max_ik_correction_m:
         reasons.append(f"IK: hand point {delta:.3f} m from the grasp point > max_ik_correction_m {g.max_ik_correction_m:g}")
+    col_why: list[str] = []
     for k in range(g.balance_passes if not reasons else 0):
-        arm, arep, why = _arm_trajectory(P, c, hold, n_app, hand, tip, goal, R_palm, app, g, qd)
+        arm, arep, col_why = _arm_trajectory(P, c, hold, n_app, hand, tip, goal, R_palm, app, g, qd, collision)
         rep.update(arep)
         if arm is None:
-            reasons += why
+            reasons += col_why
+            col_why = []
             break
         qn = np.array(P.q, float)
         qn[:, idx] = arm
         out = P.copy(q=qn.astype(np.float32), contact_frame=c + n_app)
+        if collision is not None:
+            off, rep["off_arm_collision"], why = _off_arm(out, c, hold, hand, g, qd, collision)
+            col_why = col_why + why
+            if off is not None:
+                qn[:, off_idx] = off
+                out = out.copy(q=qn.astype(np.float32))
         marg = com_margin(out, hand=hand, hand_model=hand_model)
         if marg.min() >= w.min_com_support_margin_m or k == g.balance_passes - 1:
             break
@@ -372,6 +536,7 @@ def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np
         rep["balance"].append(bal)
         qb = np.array(B.q, float)
         qb[:, idx] = arm0
+        qb[:, off_idx] = off0
         P = B.copy(q=qb.astype(np.float32), contact_frame=c)
     cg = int(out.contact_frame or c)
     p, Rw = palm_pose_rb(out, cg, hand, hand_model, tip)
@@ -392,6 +557,7 @@ def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np
         reasons.append(f"IK: hand point misses the grasp point by {resid * 1000:.0f} mm (> {g.ik_tol_m * 1000:g} mm)")
     if not reasons and rot > g.rot_tol_deg:
         reasons.append(f"IK: wrist orientation {rot:.0f} deg from the planned one (> {g.rot_tol_deg:g} deg)")
+    reasons += col_why
     if marg.min() < w.min_com_support_margin_m:
         reasons.append(f"balance: CoM {marg.min():.3f} m inside the feet (< {w.min_com_support_margin_m})")
     return GroundPlan(out, cg, c + hold, not reasons, reasons, rep)

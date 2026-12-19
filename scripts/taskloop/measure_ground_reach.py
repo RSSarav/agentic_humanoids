@@ -45,6 +45,7 @@ async def main() -> None:
                          "(the aim only conditions DreamControl; the seed column is then the clip's index); no GPU, no API-1")
     ap.add_argument("--scene", default=None, help="sim robot scene.xml: kinematic floor / self-collision check of passing clips")
     ap.add_argument("--approach-m", type=float, default=None, help="final straight approach (default ground_reach.approach_m)")
+    ap.add_argument("--no-collision", action="store_true", help="plan without the arms' self-collision check (to see what it costs)")
     ap.add_argument("--out", default=None, help="output dir (default runs/taskloop/ground_reach_measure/<time>)")
     a = ap.parse_args()
 
@@ -55,12 +56,15 @@ async def main() -> None:
     from agentic_humanoids.taskloop.motion.backends import make_backend
     from agentic_humanoids.taskloop.motion.config import load_motion_config
     from agentic_humanoids.taskloop.motion.export import PoseTracker
-    from agentic_humanoids.taskloop.motion.ground import dc_aim_rb, export_slowed, plan_ground_clip, reach_part, rise_part, wrist_rotation_rb
+    from agentic_humanoids.taskloop.motion.ground import (dc_aim_rb, export_slowed, load_arm_collision, plan_ground_clip, reach_part,
+                                                          rise_part, wrist_rotation_rb)  # fmt: skip
 
     cfg = load_taskloop_config()
     mc = load_motion_config()
     mc = mc.model_copy(update={"api1": mc.api1.model_copy(update={"port": a.port})})
     g = mc.ground_reach
+    col = None if a.no_collision else load_arm_collision(g)
+    print(f"arm collision model: {'none (arms unchecked)' if col is None else g.collision_scene}", flush=True)
     out = Path(a.out) if a.out else repo_root() / "runs/taskloop/ground_reach_measure" / time.strftime("%Y%m%d_%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     held = PoseTracker.controller_default().held
@@ -120,14 +124,15 @@ async def main() -> None:
                     row["dc_contact_frame"] = int(m.contact_frame) if m.contact_frame is not None else None
                     row["dc_min_pelvis_z_m"] = round(float(np.asarray(m.root_pos)[:, 2].min()), 3)
                     t0 = time.monotonic()
-                    plan = await asyncio.to_thread(plan_ground_clip, m, grasp, g.arm, R, g, tip=tip, approach_m=a.approach_m)
+                    plan = await asyncio.to_thread(plan_ground_clip, m, grasp, g.arm, R, g, tip=tip, approach_m=a.approach_m, collision=col)
                     row["plan_s"] = round(time.monotonic() - t0, 2)
                     row["plan_ok"], row["plan_reasons"] = plan.ok, plan.reasons
                     row.update({k: plan.report.get(k) for k in ("ik_delta_m", "ik_residual_m", "rot_err_deg", "min_com_margin_m",
                                                                 "com_margin_at_grasp_m", "min_pelvis_z_m", "max_foot_error_m",
                                                                 "palm_before_ik_rb", "ik_static_residual_m", "ik_static_rot_deg",
                                                                 "ik_starts_converged", "ik_at_joint_limit", "approach_residual_m",
-                                                                "arm_limit_clip_rad", "waist_yaw_rad", "waist_yaw_clip_rad")})  # fmt: skip
+                                                                "arm_limit_clip_rad", "waist_yaw_rad", "waist_yaw_clip_rad", "arm_collision",
+                                                                "off_arm_collision", "grasp_poses_tried")})  # fmt: skip
                     row["balance_passes"] = len(plan.report.get("balance", []))
                     mid = f"x{x:.2f}_z{z:.2f}_s{seed}"
                     ex, f, sn = await asyncio.to_thread(export_slowed, reach_part(plan), held, "ground_reach", out / "motions", mid, mc,
@@ -147,7 +152,7 @@ async def main() -> None:
                         from agentic_humanoids.taskloop.motion.kincheck import check_motion_in_scene
 
                         kc = await asyncio.to_thread(check_motion_in_scene, a.scene, plan.motion)
-                        row["kincheck"] = {mode: {c: {k: kc[mode][c][k] for k in ("frames", "max_penetration_m", "bodies", "pairs")}
+                        row["kincheck"] = {mode: {c: {k: kc[mode][c][k] for k in ("frames", "max_penetration_m", "detail")}
                                                   for c in ("floor", "self")} for mode in ("as_simulated", "all_pairs")}  # fmt: skip
                     rows.append(row)
                     print(json.dumps(row, default=float), flush=True)
