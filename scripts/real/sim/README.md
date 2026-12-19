@@ -114,3 +114,8 @@ Verdict: walking, turning and squatting are within run-to-run noise (stock sprea
 not**: under elliptic / 10 the standing robot creeps about 1 cm and turns about -1.6 deg per minute (both runs), and
 stands 1.4 mm lower, where stock stays within 0.7 mm and 0.03 deg. Video (stock above, elliptic below, from the walk):
 `logs/sim_robot/contacts/video/cmp_side.mp4`.
+
+**Decision (user, 2026-12-18): the sim and the demo use elliptic / impratio 10** (`SceneConfig` default; grasps hold:
+29 of 32 in the grasp rig with the demo box slipping 0.3-1.6 mm, against 3 of 32 with stock). Disclosed cost: the
+standing robot creeps about 1 cm and turns about -1.6 deg per minute (table above). `AH_SIM_CONE=pyramidal
+AH_SIM_IMPRATIO=1 scripts/real/sim/sim_ui.sh up` gives SONIC's own setting back.

@@ -17,8 +17,9 @@
 #   AH_SIM_UI_PORT [8202]  AH_SIM_GPU [first idle GPU; the only GPU if there is one]  AH_SIM_CORES [from AH_REAL_HOSTS; sim on the first 4, deploy next 4]
 #   AH_SIM_RELEASE_DELAY [3] / AH_SIM_RELEASE_RAMP [0.05] s: gantry let go after 'start' (gear_sonic's sim: key 9, instant)
 #   AH_SIM_HAND_MASS [URDF 0.878] kg per Inspire hand below the wrist
-#   AH_SIM_CONE [SONIC's: pyramidal] / AH_SIM_IMPRATIO [SONIC's: 1] the scene's contact cone and impratio (elliptic / 10:
-#                   MuJoCo's grasping setting; scripts/real/sim/README.md 'Contact settings')
+#   AH_SIM_CONE [elliptic] / AH_SIM_IMPRATIO [10] the scene's contact cone and impratio (the scene default since the
+#                   user's decision 2026-12-18: MuJoCo's grasping setting; pyramidal / 1 = SONIC's own; scripts/real/sim/
+#                   README.md 'Contact settings')
 #   AH_SIM_CLAUDE_DIR [~/.local/claude-code/node_modules/.bin] a Claude CLI that knows --output-format, first on the UI's PATH
 #   AH_SIM_GANTRY_SLACK [0] > 0: keep the virtual gantry on as a slack rope (m below standing height), never released
 #   AH_SIM_SUBSTEPS [1] physics steps per 5 ms control step (gear_sonic's sim: 1)   AH_SIM_CAM_HZ [15]

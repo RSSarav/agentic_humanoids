@@ -73,8 +73,9 @@ def track(t: np.ndarray, Q: np.ndarray, marks: list[tuple[float, str]], record: 
             pj = json.load(open(pf))
             if pj.get("kind") == "turn":
                 row["cmd_yaw_deg"] = float(pj["turn_deg"])
-            elif "closed_loop" not in pj:   # open-loop sweep: the one command sent
-                row.update({"speed_m_s": pj["segments"][0]["speed"], "cmd_s": round(float(pj["segments"][0]["duration_s"]), 2)})
+            elif "closed_loop" not in pj:   # open-loop sweep: the commands sent (speed, seconds, direction)
+                row.update({"speed_m_s": pj["segments"][0]["speed"], "cmd_s": round(float(pj["segments"][0]["duration_s"]), 2),
+                            "sweep": pj.get("sweep")})
         f = os.path.join(os.path.dirname(record), f"track_{n}_odom.json")
         if os.path.exists(f):
             o = json.load(open(f))

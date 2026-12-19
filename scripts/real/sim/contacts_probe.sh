@@ -9,8 +9,8 @@
 # then the report (contacts_report.py) and sim_ui.sh down. Open loop on purpose: the same commands for every setting,
 # so the measured (ground-truth) motion shows what the contact solver changes.
 #
-#   scripts/real/sim/contacts_probe.sh stock_a                    # SONIC's scene (pyramidal, impratio 1)
-#   scripts/real/sim/contacts_probe.sh elliptic_a elliptic 10
+#   scripts/real/sim/contacts_probe.sh stock_a pyramidal 1        # SONIC's own contact setting
+#   scripts/real/sim/contacts_probe.sh elliptic_a                 # the scene default (elliptic, impratio 10: demo setting)
 #   AH_PROBE_SWEEP=1 scripts/real/sim/contacts_probe.sh sweep_stock   # only: open-loop speed x duration walks
 #     (AH_PROBE_SWEEP_LIST="0.3:0.5:0,0.35:0.9:90" = speed m/s : seconds : direction deg, + left, 180 back)
 #   AH_PROBE_TRACK=1 scripts/real/sim/contacts_probe.sh walk_fixed      # only: the task loop's walks + turns, truth vs odometry
@@ -60,14 +60,22 @@ for k, (dx, dy) in enumerate(tracks):
     (out / f"track_{k}.json").write_text(json.dumps(plan_walk([gx + dx, gy + dy, 1.0], cfg)))
 if os.environ.get("AH_PROBE_SWEEP") == "1":   # open-loop planner commands from standstill: speed x duration (SLOW_WALK)
     sweep = [(0.12, 2.5, 0), (0.15, 2.0, 0), (0.20, 1.5, 0), (0.20, 0.8, 0), (0.30, 1.0, 0), (0.30, 0.5, 0), (0.20, 1.0, 90)]
-    if os.environ.get("AH_PROBE_SWEEP_LIST"):   # "speed:seconds:direction_deg,..." (direction + left, 180 = back)
-        sweep = [tuple(float(x) for x in it.split(":")) for it in os.environ["AH_PROBE_SWEEP_LIST"].split(",")]
-    for k, (v, T, ang) in enumerate(sweep):
-        u = [round(math.cos(math.radians(ang)), 6), round(math.sin(math.radians(ang)), 6), 0.0]
-        segs = [{"name": "walk", "mode": cfg.planner_mode, "movement": u, "facing": list(cfg.facing), "speed": v, "duration_s": T},
-                {"name": "settle", "mode": 0, "movement": [0.0, 0.0, 0.0], "facing": list(cfg.facing), "speed": -1.0, "duration_s": 2.0}]
-        (out / f"track_{k}.json").write_text(json.dumps({"displacement_m": [round(v * T * u[0], 3), round(v * T * u[1], 3)],
-            "distance_m": v * T, "segments": segs, "heartbeat_hz": cfg.heartbeat_hz, "needed": True, "error": None}))
+    sweep = [[s] for s in sweep]
+    if os.environ.get("AH_PROBE_SWEEP_LIST"):   # "speed:seconds:direction_deg[+speed:seconds:direction_deg],..."
+        sweep = [[tuple(float(x) for x in sg.split(":")) for sg in it.split("+")]
+                 for it in os.environ["AH_PROBE_SWEEP_LIST"].split(",")]
+    for k, item in enumerate(sweep):
+        segs, dx, dy = [], 0.0, 0.0
+        for v, T, ang in item:
+            u = [round(math.cos(math.radians(ang)), 6), round(math.sin(math.radians(ang)), 6), 0.0]
+            segs.append({"name": "walk", "mode": cfg.planner_mode, "movement": u, "facing": list(cfg.facing), "speed": v,
+                         "duration_s": T})
+            dx, dy = dx + v * T * u[0], dy + v * T * u[1]
+        segs.append({"name": "settle", "mode": 0, "movement": [0.0, 0.0, 0.0], "facing": list(cfg.facing), "speed": -1.0,
+                     "duration_s": 2.0})
+        (out / f"track_{k}.json").write_text(json.dumps({"displacement_m": [round(dx, 3), round(dy, 3)],
+            "distance_m": math.hypot(dx, dy), "segments": segs, "heartbeat_hz": cfg.heartbeat_hz, "needed": True,
+            "error": None, "sweep": [list(x) for x in item]}))
 print("walk:", w["displacement_m"], [(s["name"], round(s["duration_s"], 2), s["speed"]) for s in w["segments"]])
 EOF
 [ -s "$OUT/walk.json" ] || { echo "contacts_probe: plan files failed"; exit 1; }
