@@ -13,6 +13,7 @@
 #   scripts/real/sim/contacts_probe.sh elliptic_a elliptic 10
 #   AH_PROBE_SWEEP=1 scripts/real/sim/contacts_probe.sh sweep_stock   # only: open-loop speed x duration walks
 #     (AH_PROBE_SWEEP_LIST="0.3:0.5:0,0.35:0.9:90" = speed m/s : seconds : direction deg, + left, 180 back)
+#   AH_PROBE_TRACK=1 scripts/real/sim/contacts_probe.sh walk_fixed      # only: the task loop's walks + turns, truth vs odometry
 #
 # Needs: the setup of README "Setting up a new machine", Playwright for sim_shots.py (PW_PY [.tmp/pw_venv/bin/python],
 # PLAYWRIGHT_BROWSERS_PATH [.tmp/pw_browsers]). Output: logs/sim_robot/contacts/<label>/ (record, sim log, report.json,
@@ -37,7 +38,7 @@ trap '"$HERE/sim_ui.sh" down >/dev/null 2>&1 || true' EXIT
 
 # the same command files every run
 PYTHONPATH="$REPO/src" "$REPO/.envs/sonic/bin/python" - "$OUT" <<'EOF'
-import json, math, sys
+import json, math, os, sys
 from pathlib import Path
 from agentic_humanoids.orchestrator.walk import load_walk_config, plan_walk
 out = Path(sys.argv[1]); cfg = load_walk_config(); gx, gy = cfg.goal_xy_m
@@ -46,9 +47,17 @@ w = plan_walk([gx + 1.0, gy, 1.0], cfg); w.pop("closed_loop", None)   # 1.0 m fo
 (out / "turn.json").write_text(json.dumps({"kind": "turn", "turn_deg": 90.0, "heartbeat_hz": cfg.heartbeat_hz}))
 (out / "squat.json").write_text(json.dumps({"kind": "posture", "posture": "squat", "height_m": 0.40, "transition_s": 3.0}))
 tracks = [(0.15, 0.0), (0.30, 0.0), (0.50, 0.0), (1.0, 0.0), (0.0, 0.20)]   # forward / left (m), closed loop
+if os.environ.get("AH_PROBE_TRACK") == "1":   # walk-accuracy proof: short / sideways / backward walks and small turns
+    tracks = [(0.15, 0.0), (0.30, 0.0), (0.50, 0.0), (0.0, 0.20), (0.0, -0.20), (-0.20, 0.0), (0.10, 0.0), (15.0, "turn"),
+              (-30.0, "turn")]
 for k, (dx, dy) in enumerate(tracks):
+    if dy == "turn":   # the task loop's planner turn (configs/taskloop_motion.yaml walk.turn)
+        t = {"kind": "turn", "turn_deg": dx, "mode": 0, "heartbeat_hz": 20.0, "step_deg": 30.0, "displacement_m": [0.0, 0.0],
+             "closed_loop": {"tol_deg": 6.0, "settle_s": 1.0, "still_deg_s": 3.0, "step_max_s": 5.0, "min_correction_deg": 6.0,
+                             "max_corrections": 1}}
+        (out / f"track_{k}.json").write_text(json.dumps(t))
+        continue
     (out / f"track_{k}.json").write_text(json.dumps(plan_walk([gx + dx, gy + dy, 1.0], cfg)))
-import os
 if os.environ.get("AH_PROBE_SWEEP") == "1":   # open-loop planner commands from standstill: speed x duration (SLOW_WALK)
     sweep = [(0.12, 2.5, 0), (0.15, 2.0, 0), (0.20, 1.5, 0), (0.20, 0.8, 0), (0.30, 1.0, 0), (0.30, 0.5, 0), (0.20, 1.0, 90)]
     if os.environ.get("AH_PROBE_SWEEP_LIST"):   # "speed:seconds:direction_deg,..." (direction + left, 180 = back)
@@ -84,6 +93,7 @@ if [ "${AH_PROBE_SWEEP:-0}" = 1 ]; then   # speed x duration sweep only (open lo
     --out "$OUT/report.json"
   exit 0
 fi
+if [ "${AH_PROBE_TRACK:-0}" = 1 ]; then sleep 5; else
 mark "stand 60 s"; sleep 56
 # the UI after ~60 s of free standing (head-camera panel, status) + a MuJoCo render of the same moment (shot dir)
 "$PW_PY" "$HERE/sim_shots.py" --url "http://127.0.0.1:${AH_SIM_UI_PORT:-8202}" --out "$OUT/ui" --shot-dir "$LOGS/shots" \
@@ -93,16 +103,23 @@ mark "walk 1.0 m"; "${PLAN[@]}" walk "$OUT/walk.json" --port "$PORT" > "$OUT/wal
 mark "turn +90 deg"; "${PLAN[@]}" walk "$OUT/turn.json" --port "$PORT" > "$OUT/turn.log" 2>&1; sleep 2
 mark "squat 0.40 m"; "${PLAN[@]}" walk "$OUT/squat.json" --port "$PORT" > "$OUT/squat.log" 2>&1; sleep 6
 mark "stand up"; "${PLAN[@]}" release --port "$PORT" > "$OUT/release.log" 2>&1; sleep 6
+fi
 # walk tracking: the task loop's own walk command (closed loop on leg odometry from rt/lowstate, committed steps below
 # odom_commit_below_m), ground truth from the record against the odometry's own estimate (track_<k>_odom.json)
-for k in 0 1 2 3 4; do
-  d="$("$SIM_PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["displacement_m"])' "$OUT/track_$k.json")"
+export AH_PROBE_MARKS="$MARKS"   # sonic_planner.py's own steps (pulse / steer / idle) into the record
+for f in $(ls "$OUT"/track_[0-9]*.json | grep -v _odom | sort -V); do
+  k="$(basename "$f" .json)"; k="${k#track_}"
+  d="$("$SIM_PY" -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["displacement_m"] if p.get("kind") != "turn" else [0.0, 0.0])' "$f")"
   mark "track $k $d"
-  CYCLONEDDS_HOME="$(key AH_ROBOT_CYCLONEDDS_HOME)" "${PLAN[@]}" walk "$OUT/track_$k.json" --port "$PORT" \
+  CYCLONEDDS_HOME="$(key AH_ROBOT_CYCLONEDDS_HOME)" "${PLAN[@]}" walk "$f" --port "$PORT" \
     --odom-iface "$(key AH_ROBOT_IFACE)" --log "$OUT/track_${k}_odom.json" > "$OUT/track_$k.log" 2>&1 || true
   sleep 2
 done
 mark "end"; sleep 3
 cp "$SIMLOG" "$OUT/sim.log"; sleep 2; cp "$REC" "$OUT/record.npz"
-"$SIM_PY" "$HERE/contacts_report.py" "$OUT/record.npz" --sim-log "$OUT/sim.log" --walk "$OUT/walk.json" \
-  --label "$LABEL" --out "$OUT/report.json"
+if [ "${AH_PROBE_TRACK:-0}" = 1 ]; then
+  "$SIM_PY" "$HERE/contacts_report.py" "$OUT/record.npz" --sim-log "$OUT/sim.log" --track-only --label "$LABEL" --out "$OUT/report.json"
+else
+  "$SIM_PY" "$HERE/contacts_report.py" "$OUT/record.npz" --sim-log "$OUT/sim.log" --walk "$OUT/walk.json" \
+    --label "$LABEL" --out "$OUT/report.json"
+fi

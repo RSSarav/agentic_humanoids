@@ -57,7 +57,7 @@ def track(t: np.ndarray, Q: np.ndarray, marks: list[tuple[float, str]], record: 
     for i, (t0, txt) in enumerate(marks):
         if not txt.startswith("track "):
             continue
-        t1 = marks[i + 1][0] if i + 1 < len(marks) else float(t[-1])
+        t1 = next((tm for tm, tx in marks[i + 1:] if not tx.startswith("cmd ")), float(t[-1]))  # planner's own marks: "cmd ..."
         k = np.nonzero((t >= t0) & (t < t1))[0]
         if len(k) < 2:
             continue
@@ -65,18 +65,25 @@ def track(t: np.ndarray, Q: np.ndarray, marks: list[tuple[float, str]], record: 
         y0 = math.radians(yaw_deg(Q[k[0], 3:7]))
         d = Q[k[-1], :2] - Q[k[0], :2]
         gt = [math.cos(y0) * d[0] + math.sin(y0) * d[1], -math.sin(y0) * d[0] + math.cos(y0) * d[1]]
+        dyaw = (yaw_deg(Q[k[-1], 3:7]) - yaw_deg(Q[k[0], 3:7]) + 180.0) % 360.0 - 180.0
         row = {"cmd_m": json.loads(txt.split(" ", 2)[2]), "truth_m": [round(v, 3) for v in gt], "time_s": round(t1 - t0, 1),
-               "pelvis_z_min": round(float(Q[k, 2].min()), 3)}
+               "truth_yaw_deg": round(dyaw, 1), "pelvis_z_min": round(float(Q[k, 2].min()), 3)}
         pf = os.path.join(os.path.dirname(record), f"track_{n}.json")
         if os.path.exists(pf):
-            s0 = json.load(open(pf))["segments"][0]
-            row.update({"speed_m_s": s0["speed"], "cmd_s": round(float(s0["duration_s"]), 2)})
+            pj = json.load(open(pf))
+            if pj.get("kind") == "turn":
+                row["cmd_yaw_deg"] = float(pj["turn_deg"])
+            elif "closed_loop" not in pj:   # open-loop sweep: the one command sent
+                row.update({"speed_m_s": pj["segments"][0]["speed"], "cmd_s": round(float(pj["segments"][0]["duration_s"]), 2)})
         f = os.path.join(os.path.dirname(record), f"track_{n}_odom.json")
         if os.path.exists(f):
             o = json.load(open(f))
             row.update({"odom_m": [round(v, 3) for v in o.get("after_settle_m", [])], "steps": o.get("steps"),
                         "mode": o.get("mode", "closed loop"), "stop_reason": o.get("stop_reason"),
-                        "corrections": o.get("corrections")})
+                        "corrections": o.get("corrections"), "pulses": len([s for s in o.get("stops", []) if
+                                                                            str(s.get("after", "")).startswith("pulse")])})
+            if "facing_deg" in o or "target_deg" in o:
+                row.update({"mode": "turn", "imu_stops": o.get("stops")})
         rows.append(row)
     return rows
 
