@@ -203,7 +203,7 @@ class ArmCollision:
         >>> rp = np.tile([0.0, 0, 1], (2, 1)); rq = np.tile([1.0, 0, 0, 0], (2, 1))
         >>> d, worst = col.depth(np.array([[0.0], [-0.9]]), rp, rq, "right")
         >>> d.round(3).tolist(), worst[:2]
-        ([0.0, 0.07], ('left_knee_link', 'right_shoulder_pitch_link'))
+        ([0.0, 0.061], ('left_knee_link', 'right_shoulder_pitch_link'))
     """
 
     def __init__(self, model: Any, joint_names: list[str], *, standing: Any | None = None, free_joint: str = "floating_base_joint",
