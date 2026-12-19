@@ -303,6 +303,7 @@ class GroundReachCfg(AHModel):
     ik_iters: int = Field(default=150, ge=10)  # pose IK iterations per start
     ik_random_starts: int = Field(default=32, ge=0)  # seeded random arm poses tried besides the clip's / standing / forward
     joint_margin_rad: float = Field(default=0.05, ge=0.0)  # the IK keeps the arm this far inside its hard joint limits
+    waist_yaw_max_rad: float = Field(default=0.6, ge=0.0, le=1.2)  # the IK may turn the torso this far from the clip's waist yaw (0: arm only)
     approach_m: float = Field(default=0.08, ge=0.0)  # final straight approach along the fingers (wrist x) onto the grasp
     approach_s: float = Field(default=1.5, gt=0.0, le=5.0)  # ... over this long on the robot
     balance_passes: int = Field(default=2, ge=1, le=4)  # re-balance after the arm IK (the arm moves the CoM)

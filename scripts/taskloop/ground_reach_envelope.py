@@ -41,6 +41,7 @@ def main() -> None:
     ap.add_argument("--approach-yaw", type=float, nargs="+", default=[0.0], help="side: fingers' yaw (rad), one grid per value")
     ap.add_argument("--tip", type=float, nargs=3, default=[0.1953, 0.0486, 0.028],
                     help="hand point at the grasp, wrist frame (default: the planner's measured right-hand pinch centre)")
+    ap.add_argument("--waist-yaw-max", type=float, default=None, help="IK waist yaw bound (default ground_reach.waist_yaw_max_rad; 0 = arm only)")
     ap.add_argument("--min-pelvis-z", type=float, default=None,
                     help="MEASUREMENT ONLY: plant with this ground_pick.plant.min_pelvis_z_m instead of the configured one")
     ap.add_argument("--out", default=None)
@@ -61,7 +62,8 @@ def main() -> None:
     pc = rc.ground_pick.plant if a.min_pelvis_z is None else rc.ground_pick.plant.model_copy(update={"min_pelvis_z_m": a.min_pelvis_z})
     hand = g.arm
     tip = np.asarray(a.tip, float)
-    idx = ArmChain(hand, tip).free_idx
+    idx = ArmChain(hand, tip).arm_idx
+    wy_max = g.waist_yaw_max_rad if a.waist_yaw_max is None else a.waist_yaw_max
     qd = np.asarray(rc.export.controller_default_q_mj, float)
     knees = [BODY_NAMES.index("left_knee_link"), BODY_NAMES.index("right_knee_link")]
     rows, summary = [], []
@@ -102,12 +104,14 @@ def main() -> None:
                             tgt = np.array([x, y, z])
                             sol = arm_pose_ik(q0, hand, tip, Rp.T @ (tgt - rp), Rp.T @ Rt, starts=[q0, stand], prefer=stand,
                                               joint_margin_rad=g.joint_margin_rad, w_rot=g.ik_w_rot, iters=g.ik_iters,
-                                              n_random=g.ik_random_starts, pos_tol_m=g.ik_tol_m, rot_tol_deg=g.rot_tol_deg)  # fmt: skip
+                                              n_random=g.ik_random_starts, pos_tol_m=g.ik_tol_m, rot_tol_deg=g.rot_tol_deg,
+                                              waist_yaw_max_rad=wy_max)  # fmt: skip
                             mm = P.copy(q=np.asarray(sol.q, np.float32)[None], root_pos=rp[None], root_quat=np.asarray(P.root_quat[c:c + 1]),
                                         contact_frame=0, phases=[])  # fmt: skip
                             cm = float(com_margin(mm, hand=hand)[0])
                             ok = sol.ok and cm >= w.min_com_support_margin_m
                             r = {"clip": Path(cp).name, "approach": app, "approach_yaw": ayaw, "x": x, "y": y, "z": z,
+                                 "waist_yaw_rad": round(float(sol.q[12] - q0[12]), 3),
                                  "pos_res_mm": round(sol.pos_res_m * 1000, 1), "rot_res_deg": round(sol.rot_res_deg, 1),
                                  "com_margin_m": round(cm, 4), "n_ok": sol.n_ok, "ok": bool(ok)}  # fmt: skip
                             rows.append(r)
@@ -118,6 +122,7 @@ def main() -> None:
                     print(f"  {app:4s} yaw {np.degrees(ayaw):+4.0f} z={z:.2f}: " + "  ".join(f"x{x:.2f}:{s}" for x, s in zip(a.x, line)), flush=True)
     if a.out:
         Path(a.out).write_text(json.dumps({"min_pelvis_z_m": pc.min_pelvis_z_m, "tip": list(a.tip), "palm_yaw": a.palm_yaw,
+                                           "waist_yaw_max_rad": wy_max,
                                            "grid": {"x": a.x, "y": a.y, "z": a.z}, "clips": summary, "rows": rows}, indent=1))  # fmt: skip
         print(f"\nrows: {a.out}")
 

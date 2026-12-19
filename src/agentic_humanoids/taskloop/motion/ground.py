@@ -52,6 +52,7 @@ __all__ = ["wrist_rotation_rb", "mirror_clip", "planted_pose", "dc_aim_rb", "pla
            "palm_pose_rb", "com_margin", "demo_dc_clip", "export_slowed", "ground_spec_fields", "HAND_MODEL"]  # fmt: skip
 
 HAND_MODEL = "configs/real/inspire_hand_model.yaml"
+_WAIST_YAW = 12  # index of waist_yaw_joint in the 29 joints (MuJoCo order)
 
 
 def _palm_tip(hand: str, hand_model: str = HAND_MODEL) -> tuple[float, float, float]:
@@ -234,31 +235,35 @@ def _rebalance(m: CanonicalMotion, hand: str, plant_cfg: Any, wm: float, wo: flo
 
 def _arm_trajectory(P: CanonicalMotion, c: int, hold: int, n_app: int, hand: str, tip: tuple[float, float, float], goal: np.ndarray,
                     R_palm: np.ndarray, approach_m: float, g: GroundReachCfg, standing_q: Any) -> tuple[np.ndarray | None, dict[str, Any], list[str]]:  # fmt: skip
-    """Arm joints (T, 7) of ``hand`` over the planted clip ``P`` so the hand point ``tip`` is ``approach_m`` short of
-    ``goal`` (back along the wrist x) at frame ``c``, moves straight onto it over ``n_app`` frames and stays there to
-    ``c + hold``: static pose IK at the grasp (``pose_ik.arm_pose_ik``), the straight approach (``pose_ik.line_ik``),
-    and DreamControl's own arm motion blended onto those poses with the correction envelope
-    (``motiongen.ik.correct.envelope``: 0 at the start of the reach, 1 at ``c``, back to 0 over the stand-up).
-    Returns ``(arm or None, report, reasons)``."""
+    """Arm joints (T, 7; + the waist yaw as an 8th column when ``waist_yaw_max_rad`` > 0) of ``hand`` over the
+    planted clip ``P`` so the hand point ``tip`` is ``approach_m`` short of ``goal`` (back along the wrist x) at frame
+    ``c``, moves straight onto it over ``n_app`` frames (arm only) and stays there to ``c + hold``: static pose IK at
+    the grasp (``pose_ik.arm_pose_ik``; the torso may turn up to ``waist_yaw_max_rad`` from the clip's waist yaw), the
+    straight approach (``pose_ik.line_ik``), and DreamControl's own arm / waist motion blended onto those poses with
+    the correction envelope (``motiongen.ik.correct.envelope``: 0 at the start of the reach, 1 at ``c``, back to 0
+    over the stand-up). Returns ``(joints or None, report, reasons)``."""
     from agentic_humanoids.motiongen.ik.arm_chain import ArmChain
     from agentic_humanoids.motiongen.ik.correct import envelope
     from agentic_humanoids.taskloop.motion.pose_ik import arm_pose_ik, line_ik
 
-    ch = ArmChain(hand, np.asarray(tip, float))
-    idx = ch.free_idx
+    ch = ArmChain(hand, np.asarray(tip, float), free_waist_yaw=g.waist_yaw_max_rad > 0)
+    idx, arm_idx = ch.free_idx, ch.arm_idx  # the arm's 7 joints (+ the waist yaw, last, when it is free)
     q = np.asarray(P.q, float)
     T = len(q)
     Rc, pc = quat_to_mat(np.asarray(P.root_quat[c], float)), np.asarray(P.root_pos[c], float)
     qd = np.asarray(standing_q, float)
     stand = q[c].copy()
-    stand[idx] = qd[idx]
+    stand[arm_idx] = qd[arm_idx]
     fwd = q[c].copy()
-    fwd[idx] = np.clip([-0.8, -0.1 if hand == "right" else 0.1, 0.0, 0.3, 0.0, 0.0, 0.0], ch.lower, ch.upper)  # a forward reach: an IK start only
+    fwd[arm_idx] = [-0.8, -0.1 if hand == "right" else 0.1, 0.0, 0.3, 0.0, 0.0, 0.0]  # a forward reach: an IK start only
     kw = {"joint_margin_rad": g.joint_margin_rad, "w_rot": g.ik_w_rot}
     sol = arm_pose_ik(q[c], hand, tip, Rc.T @ (goal - pc), Rc.T @ R_palm, starts=[q[c], stand, fwd], prefer=stand, iters=g.ik_iters,
-                      n_random=g.ik_random_starts, pos_tol_m=g.ik_tol_m, rot_tol_deg=g.rot_tol_deg, **kw)  # fmt: skip
+                      n_random=g.ik_random_starts, pos_tol_m=g.ik_tol_m, rot_tol_deg=g.rot_tol_deg,
+                      waist_yaw_max_rad=g.waist_yaw_max_rad, **kw)  # fmt: skip
+    wy = int(_WAIST_YAW)
     rep: dict[str, Any] = {"ik_starts_converged": sol.n_ok, "ik_starts": sol.n_starts, "ik_at_joint_limit": sol.at_limit,
-                           "ik_static_residual_m": round(sol.pos_res_m, 4), "ik_static_rot_deg": round(sol.rot_res_deg, 2)}  # fmt: skip
+                           "ik_static_residual_m": round(sol.pos_res_m, 4), "ik_static_rot_deg": round(sol.rot_res_deg, 2),
+                           "waist_yaw_rad": round(float(sol.q[wy]), 4), "waist_yaw_clip_rad": round(float(q[c, wy]), 4)}  # fmt: skip
     if not sol.ok:
         return None, rep, [f"IK: the {hand} hand cannot reach the grasp with the planned orientation from this crouch: best miss "
                            f"{sol.pos_res_m * 1000:.0f} mm, {sol.rot_res_deg:.0f} deg (limits {g.ik_tol_m * 1000:g} mm, {g.rot_tol_deg:g} deg; "
@@ -335,8 +340,8 @@ def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np
                            "ik_delta_m": round(delta, 4), "balance": [P.provenance["planted"]["balance"]],
                            "planted": {k: v for k, v in P.provenance["planted"].items() if k != "balance"}}  # fmt: skip
     reasons: list[str] = []
-    idx = ArmChain(hand, np.asarray(tip, float)).free_idx
-    arm0 = np.asarray(P.q, float)[:, idx].copy()  # DreamControl's own arm motion (planted)
+    idx = ArmChain(hand, np.asarray(tip, float), free_waist_yaw=g.waist_yaw_max_rad > 0).free_idx
+    arm0 = np.asarray(P.q, float)[:, idx].copy()  # DreamControl's own arm (+ waist yaw) motion (planted)
     out = P
     if delta > g.max_ik_correction_m:
         reasons.append(f"IK: hand point {delta:.3f} m from the grasp point > max_ik_correction_m {g.max_ik_correction_m:g}")

@@ -127,7 +127,7 @@ async def main() -> None:
                                                                 "com_margin_at_grasp_m", "min_pelvis_z_m", "max_foot_error_m",
                                                                 "palm_before_ik_rb", "ik_static_residual_m", "ik_static_rot_deg",
                                                                 "ik_starts_converged", "ik_at_joint_limit", "approach_residual_m",
-                                                                "arm_limit_clip_rad")})  # fmt: skip
+                                                                "arm_limit_clip_rad", "waist_yaw_rad", "waist_yaw_clip_rad")})  # fmt: skip
                     row["balance_passes"] = len(plan.report.get("balance", []))
                     mid = f"x{x:.2f}_z{z:.2f}_s{seed}"
                     ex, f, sn = await asyncio.to_thread(export_slowed, reach_part(plan), held, "ground_reach", out / "motions", mid, mc,
