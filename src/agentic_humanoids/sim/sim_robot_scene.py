@@ -54,7 +54,7 @@ class SceneConfig:
     left, outside the head camera's +-27.5 deg horizontal field of view: the agent has to search for it). Friction is
     one coefficient for every contact of the box (``box_priority`` > 0: MuJoCo then takes the box's friction / condim
     for the pair instead of the max of both geoms), chosen as cardboard on the Inspire pads' rubber
-    (``docs``: :mod:`agentic_humanoids.sim.grasp_rig` measures which coefficients hold). ``table`` puts a real table (a
+    (:mod:`agentic_humanoids.sim.grasp_rig` measures which coefficients hold). ``table`` puts a real table (a
     free body standing on four collidable legs) under the box for the fallback; the box then rests on its top.
 
     Example:
@@ -342,10 +342,14 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=main.__doc__)
     ap.add_argument("--out", default=str(repo_root() / "assets" / "sim_robot"))
     ap.add_argument("--hand-mass-kg", type=float, default=None, help="each Inspire hand's mass below the wrist (URDF: 0.878)")
+    ap.add_argument("--table", action="store_true", help="fallback: the box on a collidable table (SceneConfig.table_*)")
+    ap.add_argument("--cone", default=None, help="contact cone: pyramidal | elliptic (default: SONIC's scene)")
+    ap.add_argument("--impratio", type=float, default=None, help="friction-to-normal impedance ratio (default: SONIC's)")
     a = ap.parse_args(argv)
     with warnings.catch_warnings():  # MjSpec warns that an empty attach prefix may not save: the written file is reloaded
         warnings.simplefilter("ignore", UserWarning)
-        print(build_scene(sonic_dir(), Path(a.out), SceneConfig(hand_mass_kg=a.hand_mass_kg)))
+        print(build_scene(sonic_dir(), Path(a.out), SceneConfig(hand_mass_kg=a.hand_mass_kg, table=a.table, cone=a.cone,
+                                                               impratio=a.impratio)))
 
 
 if __name__ == "__main__":

@@ -37,8 +37,8 @@ Example:
     >>> p.feasible, p.approach, p.hand, p.grasp_type, round(p.aperture_needed_m, 3), p.expected_contacts
     (True, 'side', 'left', 'pinch', 0.055, ['thumb', 'index', 'middle'])
     >>> big = plan_grasp(BoxTarget(center_rb=(0.45, 0.0, 0.1), extents_m=(0.2, 0.2, 0.2)), hm, cfg)
-    >>> big.feasible, big.reason.split(";")[0]
-    (False, 'top: box 0.200 m across both face pairs > hand opening 0.091 m')
+    >>> big.feasible, big.reason.split(" | ")[0]
+    (False, 'top: box face 0.200 m larger than the measured hand table (0.10 m)')
 """
 
 from __future__ import annotations
@@ -112,6 +112,7 @@ class GraspPlanConfig(BaseModel):
     approach_order: list[Approach] = ["top", "side"]
     squeeze_closure: float = Field(default=0.12, gt=0.0, le=1.0)
     approach_margin_m: float = Field(default=0.002, ge=0.0)
+    min_width_m: float = Field(default=0.045, ge=0.0)
     support_clearance_m: float = Field(default=0.008, ge=0.0)
     min_pad_overlap_m: float = Field(default=0.02, gt=0.0)
     min_contacts: int = Field(default=2, ge=2)
@@ -143,7 +144,7 @@ class HandModel(BaseModel):
         >>> hm = hand_model(); fp = hm.footprint(0.055); fp, round(hm.aperture_max_m(fp), 3)
         (0.06, 0.084)
         >>> round(hm.closure_for(0.055, fp), 3), hm.fingers_at(hm.closure_for(0.055, fp), fp)
-        (0.269, ['index', 'middle'])
+        (0.271, ['index', 'middle'])
     """
 
     closure: list[float]
@@ -334,6 +335,9 @@ def _face(box: BoxTarget, hm: HandModel, cfg: GraspPlanConfig, approach: str, ha
         y = np.cross(np.array([0.0, 0.0, -1.0]), x)
         palm_yaw, spread_half, score = math.atan2(y[1], y[0]), ex[2] / 2, abs(_wrap(approach_yaw - bearing))
     reasons: list[str] = []
+    if width < cfg.min_width_m:
+        reasons.append(f"box {width:.3f} m across < {cfg.min_width_m:.3f} m: narrower boxes were pushed, not pinched, in the "
+                       f"grasp rig (configs/taskloop_grasp.yaml min_width_m)")
     # box extents across the closing axis = its footprint in the hand (wrist x and z)
     fp_size = max(float(ex[2]), spread_half * 2) if approach == "top" else max(float(across), float(ex[2]))
     fp = hm.footprint(fp_size)

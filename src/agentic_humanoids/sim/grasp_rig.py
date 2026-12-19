@@ -79,10 +79,10 @@ class RigConfig:
     closures: int = 41               # geometry table samples, closure 0..1
     footprints_m: list[float] = field(default_factory=lambda: [0.03, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.1])
     touch_tol_m: float = 0.003       # a finger within this of the finger-side plane touches the box
-    sweep_sizes_m: list[float] = field(default_factory=lambda: [0.04, 0.055, 0.07, 0.09])
+    sweep_sizes_m: list[float] = field(default_factory=lambda: [0.04, 0.045, 0.05, 0.055, 0.06, 0.065, 0.07, 0.09])
     sweep_frictions: list[float] = field(default_factory=lambda: [0.3, 0.45, 0.6, 0.8])
     sweep_masses_kg: list[float] = field(default_factory=lambda: [0.15, 0.3])
-    sweep_approaches: list[str] = field(default_factory=lambda: ["top", "side"])
+    sweep_approaches: list[str] = field(default_factory=lambda: ["side", "top"])
     video_width: int = 960
     video_height: int = 720
     video_fps: int = 30
@@ -195,8 +195,8 @@ def build_rig_spec(scene: SceneConfig, side: str = "right", box_xy: tuple[float,
     cam.name = "rig_view"
     cam.mode = mujoco.mjtCamLight.mjCAMLIGHT_TARGETBODY
     cam.targetbody = "box"
-    cam.pos = [box_xy[0] + 0.45, box_xy[1] - 0.45, 0.35]
-    cam.fovy = 45.0
+    cam.pos = [box_xy[0] + 0.20, box_xy[1] - 0.32, 0.17]
+    cam.fovy = 50.0
     return spec
 
 
@@ -368,14 +368,15 @@ def _plant_cfg(m: Any, side: str) -> tuple[Any, Any]:
     return plant_cls, ns, meta
 
 
-def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, video: str | Path | None = None,
+def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, video: str | Path | list | None = None,
               label: str = "") -> dict[str, Any]:
     """Execute ``plan`` (:class:`agentic_humanoids.taskloop.grasp_plan.GraspPlan`, in the rig's frame = world, box at
     the origin) on the rig and measure. Returns ``held`` (rise >= ``held_rise_frac * lift_m`` and slip <
     ``held_slip_m``), ``rise_m`` (box centre rise, end of hold), ``slip_m`` (box motion relative to the wrist from lift
     end to hold end), ``forces_n`` (force_act / force_register_per_n per register at contact, after closing, end of
     hold), ``min_force_hold_n`` per finger over the hold, ``penetration_m`` (deepest box-hand and hand-floor contact),
-    ``box_pushed_m`` (box displacement while closing, before the lift).
+    ``box_pushed_m`` (box displacement while closing, before the lift). ``video``: an mp4 path, or a list the frames
+    are appended to (several trials in one video).
 
     Example::
 
@@ -418,7 +419,7 @@ def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, vi
     hand_every = max(1, int(round(rc.hand_dt / rc.control_dt)))
     renderer = None
     frames: list[np.ndarray] = []
-    if video:
+    if video is not None:
         renderer = mujoco.Renderer(m, rc.video_height, rc.video_width)
     rec: dict[str, Any] = {"pen_box_hand_m": 0.0, "pen_hand_floor_m": 0.0, "t": [], "box_z": [], "wrist_z": [], "force_n": []}
     k = float(ns.force_register_per_n)
@@ -492,7 +493,9 @@ def run_trial(scene: SceneConfig, plan: Any, cfg: RigConfig | None = None, *, vi
            "box_pushed_m": round(pushed, 4), "penetration_box_hand_m": round(rec["pen_box_hand_m"], 4),
            "penetration_hand_floor_m": round(rec["pen_hand_floor_m"], 4), "floor_worst": rec.get("floor_worst"),
            "trace": {k2: rec[k2] for k2 in ("t", "box_z", "wrist_z", "force_n")}}  # fmt: skip
-    if video and frames:
+    if isinstance(video, list):
+        video.extend(frames)
+    elif video and frames:
         _write_mp4(frames, Path(video), rc.video_fps)
         out["video"] = str(video)
     return out
@@ -544,7 +547,7 @@ def main(argv: list[str] | None = None) -> None:
                                                        plan_grasp_forced)
 
     ap = argparse.ArgumentParser(description=main.__doc__)
-    ap.add_argument("what", choices=["geometry", "trial", "sweep", "video"])
+    ap.add_argument("what", choices=["geometry", "trial", "sweep", "video", "montage"])
     ap.add_argument("--out", default="")
     ap.add_argument("--size", type=float, default=None)
     ap.add_argument("--friction", type=float, default=None)
@@ -574,6 +577,17 @@ def main(argv: list[str] | None = None) -> None:
                  expected_contacts=plan.expected_contacts, grasp_z=plan.grasp_point_rb[2])
         return r
 
+    if a.what == "montage":  # the planned grasp of the default box, the refused top grasp, a slipping low-friction case
+        frames: list = []
+        rows = []
+        for size, mu, mass, ap_ in [(0.055, 0.6, 0.15, None), (0.055, 0.6, 0.15, "top"), (0.055, 0.3, 0.3, None)]:
+            r = one(size, mu, mass, ap_, frames)
+            r.pop("trace", None)
+            rows.append({k: r.get(k) for k in ("label", "feasible", "held", "rise_m", "slip_m", "min_force_hold_n", "reason")})
+            print(json.dumps(rows[-1]), flush=True)
+        _write_mp4(frames, Path(a.out or "grasp_rig.mp4"), rc.video_fps)
+        print(a.out)
+        return
     if a.what in ("trial", "video"):
         r = one(a.size or 0.055, a.friction or 0.6, a.mass or 0.15, a.approach, a.out or None if a.what == "video" else None)
         r.pop("trace", None)
