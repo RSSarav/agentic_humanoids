@@ -138,18 +138,21 @@ class PickCfg(AHModel):
     ``stance_rb``: where the grasp point should sit in robot_base (x, y) after the walk, per hand, for each reach kind;
     ``stance_tol_m``: C1 passes within this planar distance of it. ``face_turn_deg``: a walk to an object first turns
     in place to face it when its bearing is larger. ``lift_sustain_reads`` force reads ``lift_sustain_interval_s`` apart
-    must all pass C5's force threshold. ``retry_lower_m``: the change a pick retry makes after a C3 / C4 miss (grasp
+    must all pass C5's force threshold. ``probe_reach``: ``grasp_plan`` also asks the motion generator's R7
+    feasibility whether a ``ground_reach`` of the grasp height is possible from the stance (before any walk).
+    ``retry_lower_m``: the change a pick retry makes after a C3 / C4 miss (grasp
     point lowered by this per retry, plus a new DreamControl seed), R12.
 
     Example:
         >>> c = PickCfg(); c.stance_rb["ground_reach"]["right"], c.lift_min_rise_m
-        ((0.4, -0.15), 0.05)
+        ((0.35, -0.15), 0.05)
     """
 
     stance_rb: dict[str, dict[str, tuple[float, float]]] = Field(default_factory=lambda: {
-        "ground_reach": {"right": (0.40, -0.15), "left": (0.40, 0.15)},
+        "ground_reach": {"right": (0.35, -0.15), "left": (0.35, 0.15)},
         "reach": {"right": (0.40, -0.15), "left": (0.40, 0.15)}})  # fmt: skip
     stance_tol_m: float = Field(default=0.10, gt=0.0)
+    probe_reach: bool = True
     face_turn_deg: float = Field(default=15.0, ge=0.0, le=90.0)
     max_walk_legs: int = Field(default=4, ge=1, le=8)
     finger_names: tuple[str, ...] = ("little", "ring", "middle", "index", "thumb", "thumb_rotation")

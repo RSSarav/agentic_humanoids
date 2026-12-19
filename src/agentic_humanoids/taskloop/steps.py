@@ -166,11 +166,13 @@ def suggest_walk(target_rb: Vec3, cfg: TaskloopConfig, margin_m: float) -> tuple
     return out[0], out[1]
 
 
-def default_grasp_planner() -> Callable[[TargetObs], Any]:
-    """The grasp track's planner (``taskloop.grasp_plan.plan_grasp(target, hand_model, cfg)``) as ``target -> GraspPlan``;
-    its hand model and config come from that module's loaders when it has them (``load_hand_model`` /
-    ``load_grasp_plan_config``), else its own defaults (None). Imported lazily: a run without the grasp track gets
-    ``ImportError`` at the first ``grasp_plan`` call (a ``GRASP_PLAN_ERROR`` failure, never an assumed grasp).
+def default_grasp_planner() -> Callable[..., Any]:
+    """The grasp track's planner as ``planner(target, hand=None) -> GraspPlan``: the perceived ``TargetObs`` becomes
+    the planner's box (``grasp_plan.box_target_from_obs``: centre, extents, yaw when perception gives it, support =
+    the height under the box), planned with the MEASURED Inspire hand model (``grasp_plan.hand_model()``) and
+    ``configs/taskloop_grasp.yaml`` (``GraspPlanConfig.from_yaml()``); ``hand`` pins the hand (None: the planner
+    picks the hand on the box's side). Imported lazily: a build without the grasp track raises ``ImportError`` at the
+    first ``grasp_plan`` call (a ``GRASP_PLAN_ERROR`` failure, never an assumed grasp).
 
     Example:
         >>> callable(default_grasp_planner) and default_grasp_planner.__name__
@@ -178,11 +180,11 @@ def default_grasp_planner() -> Callable[[TargetObs], Any]:
     """
     from agentic_humanoids.taskloop import grasp_plan as gp  # type: ignore[attr-defined]
 
-    hm = gp.load_hand_model() if hasattr(gp, "load_hand_model") else None
-    gc = gp.load_grasp_plan_config() if hasattr(gp, "load_grasp_plan_config") else None
+    hm = gp.hand_model()
+    gc = gp.GraspPlanConfig.from_yaml()
 
-    def plan(target: TargetObs) -> Any:
-        return gp.plan_grasp(target, hm, gc)
+    def plan(target: TargetObs, hand: str | None = None) -> Any:
+        return gp.plan_grasp(gp.box_target_from_obs(target), hm, gc, hand=hand)
 
     return plan
 
@@ -213,8 +215,8 @@ def pick_stance(aim_rb: Vec3, stance_for: str, hand: str, lcfg: LoopConfig) -> t
 
     Example:
         >>> pick_stance((1.6, -0.1, 0.03), "ground_reach", "right", LoopConfig())
-        (False, (0.4, -0.15), 1.201, (1.2, 0.05))
-        >>> pick_stance((0.45, -0.12, 0.03), "ground_reach", "right", LoopConfig())[0]
+        (False, (0.35, -0.15), 1.251, (1.25, 0.05))
+        >>> pick_stance((0.40, -0.12, 0.03), "ground_reach", "right", LoopConfig())[0]
         True
     """
     pc = lcfg.pick
@@ -246,10 +248,11 @@ class Steps:
     def __init__(self, perceiver: Any, state: Any, generator: Any, executor: Any, hands: Any, monitor: Any = None, *,
                  cfg: TaskloopConfig | None = None, lcfg: LoopConfig | None = None, events: LoopEvents | None = None,
                  gate_log: GateLog | None = None, guard: RetryGuard | None = None, wall: Callable[[], float] = time.time,
-                 task: str = "", lidar: Any = None, grasp_planner: Callable[[TargetObs], Any] | None = None) -> None:  # fmt: skip
+                 task: str = "", lidar: Any = None, grasp_planner: Callable[..., Any] | None = None) -> None:  # fmt: skip
         self.d = Deps(perceiver, state, generator, executor, hands, monitor)
-        self._grasp_planner = grasp_planner  # target -> GraspPlan (default: default_grasp_planner(), loaded on first use)
+        self._grasp_planner = grasp_planner  # (target, hand=None) -> GraspPlan (default: default_grasp_planner(), on first use)
         self.grasp: dict[str, Any] = {}  # object -> its last feasible GraspPlan
+        self.grasp_hand: dict[str, str] = {}  # object -> the hand its plan is pinned to (re-plans on fresh views keep it)
         self.grasp_frame: dict[str, str] = {}  # object -> frame_id of the view the plan was made from
         self.pick_ref: dict[str, TargetObs] = {}  # object -> where it was seen before the reach (C5: did it rise?)
         self.pick_retries: dict[str, int] = {}  # object -> grasp misses so far (R12: each retry changes the grasp)
@@ -828,28 +831,74 @@ class Steps:
         return res
 
     # ------------------------------------------------------------------ pick: grasp plan, ground reach, rise
-    def _planner(self) -> Callable[[TargetObs], Any]:
+    def _planner(self) -> Callable[..., Any]:
         if self._grasp_planner is None:
             self._grasp_planner = default_grasp_planner()
         return self._grasp_planner
 
-    def _plan_grasp(self, cid: str | None, tool: str, node_id: str, gate_id: str, phrase: str, t: TargetObs,
-                    why: str = "") -> tuple[Any, StepResult | None]:  # fmt: skip
-        """Plan the grasp of ``t`` (the grasp track's ``plan_grasp``), log the ``grasp_planned`` verdict, show the
-        plan; returns ``(plan, None)`` when feasible, else ``(plan or None, failure)``. Infeasible = ask / report
-        (R9: never force a grasp the plan refuses)."""
+    @staticmethod
+    def _plan_spec_fields(plan: Any, state: Any = None) -> dict[str, Any]:
+        """The ``DCMotionSpec`` fields the reach track added for a planned grasp (``palm_yaw_rad``, ``approach``) and
+        for a rise (``start_q_mj`` = the MEASURED joints), only those this build's spec has (backward compatible)."""
+        f = DCMotionSpec.model_fields
+        out: dict[str, Any] = {}
+        if plan is not None and "palm_yaw_rad" in f and getattr(plan, "palm_yaw_rad", None) is not None:
+            out["palm_yaw_rad"] = float(plan.palm_yaw_rad)
+        if plan is not None and "approach" in f and getattr(plan, "approach", None) in ("top", "side"):
+            out["approach"] = str(plan.approach)
+        if state is not None and "start_q_mj" in f and getattr(state, "q", None) is not None:
+            out["start_q_mj"] = tuple(float(x) for x in state.q)
+        return out
+
+    async def _reach_probe(self, cid: str | None, tool: str, phrase: str, plan: Any) -> tuple[list[str] | None, Vec3 | None]:
+        """R7 before walking: would a ``ground_reach`` of the planned grasp HEIGHT with the planned hand be feasible
+        once the robot stands at the pick stance (``pick.stance_rb.ground_reach[hand]``)? The motion generator's own
+        feasibility check (the reach track's MEASURED limits) on a probe spec at the stance; nothing is generated or
+        moved. Returns ``(reasons, probe point)``: ``[]`` feasible, None not checked (no generator / no such motion
+        kind in this build / no stance for the hand)."""
+        hand = str(getattr(plan, "hand", "") or "")
+        st = self.lcfg.pick.stance_rb.get("ground_reach", {}).get(hand)
+        if self.d.generator is None or st is None:
+            return None, None
+        gz = float(tuple(plan.grasp_point_rb)[2])
+        probe: Vec3 = (float(st[0]), float(st[1]), gz)
+        try:
+            spec = DCMotionSpec(text=self.lcfg.pick.ground_reach_text.format(obj=phrase, hand=hand, grasp=plan.grasp_type),
+                                kind="ground_reach", target_rb=probe, hand=hand, grasp_type=plan.grasp_type,  # type: ignore[arg-type]
+                                standoff_m=getattr(plan, "standoff_m", None), **self._plan_spec_fields(plan))  # fmt: skip
+        except ValidationError:
+            self.ev.stage(cid, tool, "plan", "skipped", "ground_reach is not a motion kind of this build: reach not checked",
+                          "reach check (R7)")  # fmt: skip
+            return None, None
+        state = await self.d.state.read() if self.d.state is not None else None
+        feas = await self.d.generator.feasibility(spec, state)
+        reasons = [] if feas.ok else (list(feas.reasons) or ["infeasible"])
+        self.ev.stage(cid, tool, "plan", "ok" if feas.ok else "failed",
+                      f"ground reach of the grasp height {gz:.3f} m with the {hand} hand from the pick stance {_p(probe)}: "
+                      + ("feasible" if feas.ok else "NOT feasible: " + "; ".join(reasons)), "reach check (R7)",
+                      {"kind": "ground_reach", "hand": hand, "goal_rb": probe})  # fmt: skip
+        return reasons, probe
+
+    async def _plan_grasp(self, cid: str | None, tool: str, node_id: str, gate_id: str, phrase: str, t: TargetObs,
+                          why: str = "", hand: str | None = None, probe: bool = False) -> tuple[Any, StepResult | None]:  # fmt: skip
+        """Plan the grasp of ``t`` (the grasp track's ``plan_grasp``; the hand pinned to ``hand``, else to the hand of
+        the object's earlier plan, else the planner's choice), with ``probe`` also the ground reach's R7 check of
+        the grasp height (:meth:`_reach_probe`); log the ``grasp_planned`` verdict, show the plan; returns ``(plan,
+        result)``: a passing result when feasible, else a failure (infeasible / unreachable = ask / report, R9:
+        never force a grasp the plan refuses)."""
         k = _k(phrase)
+        pin = hand or self.grasp_hand.get(k)
         ext = [round(x, 3) for x in t.extents_m] if t.extents_m else None
         self.ev.stage(cid, tool, "plan", "running", f"grasp plan for '{phrase}' from its perceived size {ext} m at {_p(t.point_rb)}"
-                      + (f" ({why})" if why else ""), "grasp plan")  # fmt: skip
+                      + (f", {pin} hand" if pin else "") + (f" ({why})" if why else ""), "grasp plan")  # fmt: skip
         try:
-            plan = self._planner()(t)
+            plan = self._planner()(t, hand=pin)
         except Exception as e:  # noqa: BLE001 - a planner error is a failure for Claude, never an assumed grasp
             g = self._verdict(cid, gate_id, node_id, False, code="GRASP_PLAN_ERROR", source="grasp_plan", note=f"{type(e).__name__}: {e}"[:200])
             self.ev.stage(cid, tool, "plan", "failed", f"grasp planner error: {type(e).__name__}: {e}"[:300], "grasp plan")
             return None, self._fail(g, f"grasp planner error: {type(e).__name__}: {e}"[:250], "grasp planner unavailable", "report_infeasible")
         nums = plan_numbers(plan)
-        thr = {"aperture_max_m": nums["aperture_max_m"]}
+        thr: dict[str, Any] = {"aperture_max_m": nums["aperture_max_m"]}
         meas = {**{k2: v for k2, v in nums.items() if k2 != "aperture_max_m"}, "target_rb": [round(x, 3) for x in t.point_rb], "extents_m": ext}
         if not nums["feasible"]:
             reason = str(getattr(plan, "reason", "") or "infeasible")
@@ -859,20 +908,35 @@ class Steps:
             self.grasp.pop(k, None)
             return plan, self._fail(g, f"no feasible grasp of '{phrase}': {reason}"[:300], reason,
                                     "ask_user (e.g. place it on a table) or report_infeasible; never force a grasp", escalate_user=True)  # fmt: skip
-        self.grasp[k], self.grasp_frame[k] = plan, t.frame_id
+        gp = nums["grasp_point_rb"]
+        desc = (f"{nums['hand']} hand, {nums['grasp_type']} grasp from the {nums['approach']}, grasp point {_p(tuple(gp))} m, palm yaw "
+                f"{nums['palm_yaw_deg']} deg, aperture {nums['aperture_needed_m']} of {nums['aperture_max_m']} m, contacts "
+                f"{', '.join(nums['expected_contacts']) or '-'}")  # fmt: skip
+        if probe:
+            reasons, at = await self._reach_probe(cid, tool, phrase, plan)
+            if reasons:
+                meas["probe_rb"] = [round(x, 3) for x in at] if at else None
+                note = "; ".join(reasons)
+                g = self._verdict(cid, gate_id, node_id, False, measured=meas, threshold={**thr, "reach": "motion generator feasibility (R7)"},
+                                  code="GRASP_UNREACHABLE", source="grasp_plan+feasibility", note=note[:300])  # fmt: skip
+                self.ev.stage(cid, tool, "plan", "failed", f"grasp fits ({desc}) but the ground reach cannot get there: {note}"[:400],
+                              "grasp plan", {**nums, "target_rb": t.point_rb})  # fmt: skip
+                self.grasp.pop(k, None)
+                return plan, self._fail(g, f"grasp of '{phrase}' fits the hand ({desc}) but is not reachable: {note}"[:400],
+                                        "the grasp point is outside the measured reach of the ground reach",
+                                        "ask_user (e.g. may it be put on a table?) or report_infeasible; never force a reach",
+                                        escalate_user=True)  # fmt: skip
+        self.grasp[k], self.grasp_frame[k], self.grasp_hand[k] = plan, t.frame_id, str(nums["hand"])
         g = self._verdict(cid, gate_id, node_id, True, measured=meas, threshold=thr, source="grasp_plan",
                           note=str(getattr(plan, "reason", "") or ""))  # fmt: skip
-        gp = nums["grasp_point_rb"]
-        self.ev.stage(cid, tool, "plan", "ok", f"{nums['hand']} hand, {nums['grasp_type']} grasp from the {nums['approach']}, grasp point "
-                      f"{_p(tuple(gp))} m, palm yaw {nums['palm_yaw_deg']} deg, aperture {nums['aperture_needed_m']} of "
-                      f"{nums['aperture_max_m']} m, contacts {', '.join(nums['expected_contacts']) or '-'}", "grasp plan",
-                      {**nums, "kind": "grasp", "target_rb": t.point_rb, "goal_rb": gp})  # fmt: skip
-        return plan, StepResult(ok=True, text=f"grasp of '{phrase}': {nums['hand']} hand, {nums['grasp_type']} from the {nums['approach']} at "
-                                f"{_p(tuple(gp))} m, palm yaw {nums['palm_yaw_deg']} deg, aperture {nums['aperture_needed_m']}/"
-                                f"{nums['aperture_max_m']} m, contacts {', '.join(nums['expected_contacts']) or '-'}", gate=g)  # fmt: skip
+        self.ev.stage(cid, tool, "plan", "ok", desc, "grasp plan", {**nums, "kind": "grasp", "target_rb": t.point_rb, "goal_rb": gp})
+        return plan, StepResult(ok=True, text=f"grasp of '{phrase}': {desc}", gate=g)
 
     async def grasp_plan(self, cid: str | None, node: SubtaskNode, args: dict[str, Any]) -> StepResult:
-        """The ``grasp_plan`` tool: fresh target -> ``plan_grasp`` -> gate ``grasp_planned`` (no motion).
+        """The ``grasp_plan`` tool: fresh target -> ``plan_grasp`` -> (``reach_with`` ground_reach, the default: the
+        ground reach's R7 check of the grasp height from the pick stance) -> gate ``grasp_planned`` (no motion). With
+        no ``hand`` asked, a plan whose ground reach is infeasible for its hand is re-planned once for the other hand
+        (a search over both hands, each checked; never an assumed grasp). Infeasible / unreachable = ``escalate_user``.
 
         Example:
             >>> import asyncio
@@ -882,24 +946,38 @@ class Steps:
             >>> big = N(feasible=False, reason="aperture 0.30 m > 0.09 m", hand="right", grasp_type="top", approach="top",
             ...         grasp_point_rb=None, palm_yaw_rad=None, standoff_m=None, aperture_needed_m=0.3, aperture_max_m=0.09,
             ...         close_targets={}, expected_contacts=[])
-            >>> st = Steps(fakes.FakePerceiver({"box": [t]}), None, None, None, None, grasp_planner=lambda t: big)
+            >>> st = Steps(fakes.FakePerceiver({"box": [t]}), None, None, None, None, grasp_planner=lambda t, hand=None: big)
             >>> r = asyncio.run(st.grasp_plan(None, SubtaskNode(id="g", tool="grasp_plan", gate="grasp_planned"), {"object": "box"}))
             >>> r.ok, r.failure.failure_code, r.escalate_user
             (False, 'GRASP_INFEASIBLE', True)
         """
         phrase = args["object"]
+        k = _k(phrase)
+        gate_id = node.gate or "grasp_planned"
         t = await self.fresh_target(cid, "grasp_plan", node.id, phrase)
         if isinstance(t, StepResult):
             return t
-        _, fail = self._plan_grasp(cid, "grasp_plan", node.id, node.gate or "grasp_planned", phrase, t)
-        assert fail is not None
-        if fail.ok and args.get("hand") and args["hand"] != getattr(self.grasp[_k(phrase)], "hand", None):
-            fail.text += f" (you asked for the {args['hand']} hand; the plan chose the {self.grasp[_k(phrase)].hand} hand from the geometry)"
-        return fail
+        self.grasp_hand.pop(k, None)  # a new plan decides the hand again
+        want = args.get("hand")
+        probe = (args.get("reach_with") or "ground_reach") == "ground_reach" and self.lcfg.pick.probe_reach
+        plan, res = await self._plan_grasp(cid, "grasp_plan", node.id, gate_id, phrase, t, hand=want, probe=probe)
+        assert res is not None
+        if res.ok or want or plan is None or res.gate is None or res.gate.failure_code != "GRASP_UNREACHABLE":
+            return res
+        first = str(plan.hand)
+        other = "left" if first == "right" else "right"
+        why = f"the {first} hand's ground reach is not feasible"
+        plan2, res2 = await self._plan_grasp(cid, "grasp_plan", node.id, gate_id, phrase, t, why=why, hand=other, probe=True)
+        assert res2 is not None
+        if res2.ok:
+            res2.text = f"{res2.text} ({why}: {res.gate.deciding.note})"[:600]
+            return res2
+        res.text = f"{res.text}; {other} hand: {res2.text}"[:600]
+        return res
 
     async def _fresh_plan(self, cid: str | None, tool: str, node_id: str, phrase: str) -> tuple[TargetObs, Any] | StepResult:
-        """The fresh target and a grasp plan made on THAT view (re-planned when the plan is from an older view: the
-        robot moved, the plan's robot_base numbers are stale)."""
+        """The fresh target and a grasp plan made on THAT view (re-planned, same hand, when the plan is from an older
+        view: the robot moved, the plan's robot_base numbers are stale)."""
         k = _k(phrase)
         if k not in self.grasp:
             return self._refused(cid, node_id, "grasp_planned", "GRASP_NOT_PLANNED", f"no grasp plan for '{phrase}'",
@@ -908,7 +986,7 @@ class Steps:
         if isinstance(t, StepResult):
             return t
         if self.grasp_frame.get(k) != t.frame_id:
-            plan, fail = self._plan_grasp(cid, tool, node_id, "grasp_planned", phrase, t, "re-planned on the fresh view: the robot moved")
+            plan, fail = await self._plan_grasp(cid, tool, node_id, "grasp_planned", phrase, t, "re-planned on the fresh view: the robot moved")
             if fail is not None and not fail.ok:
                 return fail
         return t, self.grasp[k]
@@ -924,7 +1002,12 @@ class Steps:
             return self._refused(cid, node.id, gate_id, "OUT_OF_BOUNDS", f"walk {w.distance_m():.2f} m / {w.dyaw_deg:g} deg exceeds "
                                  f"{lim.max_distance_m:g} m / {lim.max_turn_deg:g} deg", {"distance_m": round(w.distance_m(), 3), "dyaw_deg": w.dyaw_deg},
                                  {"max_distance_m": lim.max_distance_m, "max_turn_deg": lim.max_turn_deg}, "a smaller walk"), None, None, ""  # fmt: skip
-        spec = DCMotionSpec(text=self.lcfg.texts.render_walk(w.dx_m, w.dy_m, w.dyaw_deg), kind="walk", walk=w)
+        if w.dyaw_deg and not w.dx_m and not w.dy_m:  # a turn in place: the explore turn (SONIC planner turn, closed loop
+            # on the IMU yaw); the planner walk backend's feasibility refuses a walk with a turn in it
+            spec = DCMotionSpec(text=self.lcfg.texts.render("turn", w.dyaw_deg), kind="explore",
+                                explore=ExploreMove(kind="turn", magnitude=w.dyaw_deg, reason="turn in place (walk)"))  # fmt: skip
+        else:
+            spec = DCMotionSpec(text=self.lcfg.texts.render_walk(w.dx_m, w.dy_m, w.dyaw_deg), kind="walk", walk=w)
         fp = spec.fingerprint()
         dec = self.guard.check(node.id, gg, fp)
         if not dec.allowed:
@@ -1027,9 +1110,7 @@ class Steps:
             return (p[0], p[1], max(p[2] - lower, floor_z)) if lower else p
 
         target = lowered(tuple(plan.grasp_point_rb))  # type: ignore[arg-type]
-        upd: dict[str, Any] = {}
-        if "palm_yaw_rad" in DCMotionSpec.model_fields and getattr(plan, "palm_yaw_rad", None) is not None:
-            upd["palm_yaw_rad"] = float(plan.palm_yaw_rad)
+        upd = self._plan_spec_fields(plan)
         text = self.lcfg.pick.ground_reach_text.format(obj=phrase, hand=hand, grasp=plan.grasp_type)
         try:
             spec = DCMotionSpec(text=text, kind="ground_reach", target_rb=target, hand=hand, grasp_type=plan.grasp_type,  # type: ignore[arg-type]
@@ -1092,7 +1173,9 @@ class Steps:
             self.ev.stage(cid, tool, "release", "ok" if res.completed else "failed", f"{hand} hand opened" if res.completed else f"open failed: {res.note}")
         if self.crouched.get(hand):
             try:
-                spec = DCMotionSpec(text=self.lcfg.pick.rise_empty_text.format(hand=hand), kind="rise", hand=hand)  # type: ignore[arg-type]
+                st = await self.d.state.read()
+                spec = DCMotionSpec(text=self.lcfg.pick.rise_empty_text.format(hand=hand), kind="rise", hand=hand,  # type: ignore[arg-type]
+                                    **self._plan_spec_fields(None, st))  # fmt: skip
             except ValidationError:
                 return n, None
             fail, _, res2 = await self._run_motion(cid, tool, node_id, "motion_done", spec, f"stand up empty ({why})")
@@ -1117,14 +1200,19 @@ class Steps:
         if hand is None or not self.holding.get(hand):
             return self._refused(cid, node.id, gate_id, "NOT_HOLDING", f"rise refused: the {hand or 'no'} hand holds nothing (no passed grasp)",
                                  suggestion="hand grasp (gate C4_closure) first")  # fmt: skip
+        st = await self.d.state.read()  # the stand-up starts from the MEASURED crouched joints
         try:
-            spec = DCMotionSpec(text=self.lcfg.pick.rise_text.format(obj=phrase, hand=hand), kind="rise", hand=hand)  # type: ignore[arg-type]
+            spec = DCMotionSpec(text=self.lcfg.pick.rise_text.format(obj=phrase, hand=hand), kind="rise", hand=hand,  # type: ignore[arg-type]
+                                **self._plan_spec_fields(None, st))  # fmt: skip
         except ValidationError as e:
             return self._refused(cid, node.id, gate_id, "MOTION_KIND_MISSING", f"rise motion spec refused: {e.errors()[0]['msg']}"[:250],
                                  suggestion="the reach track's rise motion kind is not in this build: report_infeasible")  # fmt: skip
         reach = self.reach.get(hand)
         spec = spec.model_copy(update={"attempt_of": reach.spec.fingerprint() if reach else None})
-        dec = self.guard.check(node.id, gate_id, spec.fingerprint() + (reach.spec.fingerprint() if reach else ""))
+        # R12 key: the rise request + the reach it stands up from (not the measured start joints, which differ every read)
+        bare = spec.model_copy(update={"start_q_mj": None}) if "start_q_mj" in DCMotionSpec.model_fields else spec
+        gkey = bare.fingerprint() + (reach.spec.fingerprint() if reach else "")
+        dec = self.guard.check(node.id, gate_id, gkey)
         if not dec.allowed:
             return self._guard_refusal(cid, node.id, gate_id, dec.reason)
         self.tried.setdefault(node.id, []).append(f"rise {hand}")
@@ -1134,10 +1222,10 @@ class Steps:
             self.crouched[hand] = False
         if fail is not None:
             if fail.gate is not None:
-                self.guard.record(node.id, gate_id, spec.fingerprint() + (reach.spec.fingerprint() if reach else ""), False, fail.gate.failure_code)
+                self.guard.record(node.id, gate_id, gkey, False, fail.gate.failure_code)
             return fail
         r = await self.eval_gate(cid, "rise", node, gate_id, phrase, res, f"stood up holding '{phrase}'", hand=hand)
-        self.guard.record(node.id, gate_id, spec.fingerprint() + (reach.spec.fingerprint() if reach else ""), r.ok, r.gate.failure_code if r.gate else None)
+        self.guard.record(node.id, gate_id, gkey, r.ok, r.gate.failure_code if r.gate else None)
         r.motions += 1
         return r
 
@@ -1212,7 +1300,7 @@ class Steps:
         aim, src = t.point_rb, "object point"
         if k in self.grasp:
             if self.grasp_frame.get(k) != t.frame_id:
-                _, fail = self._plan_grasp(cid, tool, node.id, "grasp_planned", phrase, t, "re-planned on the fresh view: the robot moved")
+                _, fail = await self._plan_grasp(cid, tool, node.id, "grasp_planned", phrase, t, "re-planned on the fresh view: the robot moved")
                 if fail is not None and not fail.ok:
                     return fail
             aim, src = tuple(self.grasp[k].grasp_point_rb), "planned grasp point"  # type: ignore[assignment]

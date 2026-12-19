@@ -46,11 +46,14 @@ texts:                        # DreamControl texts of the motions the code build
 
 pick:                         # pick with a planned grasp (tools grasp_plan / ground_reach / rise, taskloop/steps.py)
   stance_rb:                  # where the grasp point should sit (robot_base x, y) after the walk to the object, per hand.
-                              # Starting proposal: the planted ground-pick clip's hand lands ~0.20 m ahead of the knees
-                              # (docs/real_robot.md); replace with the reach track's measured clip grasp point
-    ground_reach: {right: [0.40, -0.15], left: [0.40, 0.15]}
+                              # ground_reach: the centre of the reach track's measured ground-reach box
+                              # (configs/taskloop_motion.yaml ground_reach: forward 0.25-0.45 m, |lateral| <= 0.30 m);
+                              # with stance_tol_m 0.10 every C1 pass lies inside that box. reach: a starting proposal
+    ground_reach: {right: [0.35, -0.15], left: [0.35, 0.15]}
     reach: {right: [0.40, -0.15], left: [0.40, 0.15]}
   stance_tol_m: 0.10          # C1 for a pick: grasp point within this planar distance of stance_rb
+  probe_reach: true           # grasp_plan: the motion generator's R7 feasibility of a ground_reach to the grasp HEIGHT from
+                              # the stance above, before any walk (a grasp below the measured reach = ask / report early)
   face_turn_deg: 15.0         # walk to an object: turn in place to face it first when its bearing is larger
   max_walk_legs: 4            # walk to an object: at most this many motions in one call (one turn + legs of
                               # walk.max_distance_m), each after a fresh locate
