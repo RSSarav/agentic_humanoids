@@ -347,7 +347,7 @@ body.dash #plan-panel .pv-legend, body.dash #plan-panel .pv-comp { margin-bottom
 body.dash #plan-panel .pv-det { max-height: 90px; margin-top: 4px; padding-top: 4px; }
 body.dash #plan-panel .pv-det.none { display: none; }
 body.dash #plan-panel .pv-empty { color: var(--pv-mute); font-size: 13px; padding: 10px 2px; }
-/* the side column's other panels (3D view, Isaac camera, verdict, top-down scene) fill the rows below the screen */
+/* the side column's other panels (Isaac camera, verdict, top-down scene) fill the rows below the screen */
 body.dash #side-col { display: contents; }
 body.dash #side-col > .panel { margin-bottom: 0; align-self: start; grid-column: span 1; }
 body.dash .jump-latest { right: auto; left: 15%; }

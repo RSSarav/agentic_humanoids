@@ -182,7 +182,7 @@ function stageImageUrl(img) {
   return null;
 }
 
-// The one-screen layout (chat | scene + head cameras over the Plan view) on or off: the page's ?layout=dash|page wins,
+// The one-screen layout (chat over the Plan view | scene camera over the head camera) on or off: the page's ?layout=dash|page wins,
 // then configs/ui.yaml real.dashboard (on / off / auto = on when the sim's scene camera is there). Only a real page.
 function dashboardOn(param, configured, hasScene, realPage) {
   if (!realPage) return false;

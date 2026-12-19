@@ -10,7 +10,7 @@ of its ``|``-separated alternatives) more often than when the action was taken. 
 ``record_video`` at ``--width`` x ``--height``, default 1920x1080, converted with ffmpeg to a constant ``--video-fps``);
 a recording of a whole task (minutes) is kept when it is stopped (SIGTERM / Ctrl-C / its tmux session closed: SIGHUP) or the page errors: the browser
 context is always closed (Playwright writes the video only then) and converted. ``--layout dash`` opens the
-one-screen layout (chat | scene + head cameras over the Plan view), ``--every 0`` takes no periodic screenshots.
+one-screen layout (chat over the Plan view | scene camera over the head camera), ``--every 0`` takes no periodic screenshots.
 
 Needs only Playwright + its Chromium, so it runs from its own venv (as ``scripts/ui/capture_page.py``)::
 
