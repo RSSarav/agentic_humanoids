@@ -264,6 +264,9 @@ def plan_ground_clip(m_dc: CanonicalMotion, grasp_rb: Any, hand: str, R_palm: np
                 "min_com_margin_m": round(float(marg.min()), 4), "com_margin_at_grasp_m": round(float(marg[c]), 4),
                 "min_pelvis_z_m": round(float(np.asarray(P.root_pos)[:, 2].min()), 4), "max_foot_error_m": round(foot_err, 5),
                 "contact_frame": c, "hold_frames": hold, "fps": float(P.fps), "tip_in_wrist_m": list(tip)})  # fmt: skip
+    if foot_err > g.max_foot_error_m:
+        reasons.append(f"planting: the feet move {foot_err * 1000:.0f} mm (> {g.max_foot_error_m * 1000:g} mm): the legs cannot "
+                       "follow this clip's crouch with both feet at the stance")  # fmt: skip
     if resid > g.ik_tol_m:
         reasons.append(f"IK: palm misses the grasp point by {resid * 1000:.0f} mm (> {g.ik_tol_m * 1000:.0f} mm)")
     if rot > g.rot_tol_deg:

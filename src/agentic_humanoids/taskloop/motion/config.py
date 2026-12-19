@@ -301,6 +301,7 @@ class GroundReachCfg(AHModel):
     rot_tol_deg: float = Field(default=20.0, gt=0.0)  # palm orientation within this of the planned one
     w_rot_target: float = Field(default=30.0, gt=0.0)  # IK weight of the planned palm orientation at the grasp
     balance_passes: int = Field(default=2, ge=1, le=4)  # re-balance after the arm IK (the arm moves the CoM)
+    max_foot_error_m: float = Field(default=0.005, gt=0.0)  # planted feet stay at the stance within this, else refused
     slow_down_factors: list[float] = Field(default_factory=lambda: [2.0, 2.5, 3.0])  # tried in order until the
     #                                                                  joint-speed check passes (a slower clip, never a looser check)
     contact_hold_s: float = Field(default=1.5, ge=0.0, le=5.0)  # ground_reach ends holding the grasp this long

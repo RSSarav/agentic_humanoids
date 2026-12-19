@@ -164,6 +164,8 @@ ground_reach:                       # ground_reach / rise (taskloop.motion.groun
   rot_tol_deg: 20.0                 # palm orientation within this of the planned one (top: palm down)
   w_rot_target: 30.0                # IK weight of the planned palm orientation at the grasp frame
   balance_passes: 2                 # plant+balance -> IK -> (CoM outside? re-balance -> IK)
+  max_foot_error_m: 0.005           # the planted feet stay at the stance within this (a clip whose crouch the legs cannot
+                                    # follow with both feet down is refused)
   slow_down_factors: [2.0, 2.5, 3.0]   # tried in order until the joint / pelvis speed checks pass (adapter.timescale
                                     # accepts 1.0-3.0)
   contact_hold_s: 1.5
