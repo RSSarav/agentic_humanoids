@@ -1,7 +1,8 @@
 # Generic task loop for ANY typed task on the real G1 (src/agentic_humanoids/taskloop/, validated by
-# taskloop.config.TaskloopConfig). Claude orchestrates a fixed tool catalogue (locate / explore / dc_motion /
-# ik_correct / hand / walk / ask_user / done / report_infeasible) through a statically checked plan graph; code
-# enforces every limit below, the retries and the approvals. Every robot motion shows an approval card that is always
+# taskloop.config.TaskloopConfig). Claude orchestrates a fixed tool catalogue (locate / explore / grasp_plan / walk /
+# ground_reach / rise / dc_motion / ik_correct / hand / lidar / reflect / done) through a statically checked plan
+# graph; code enforces every limit below, the retries and the approvals. The agent plans and recovers on its own
+# (section autonomy): it never asks the user, and a failed strategy starts a new one, it never ends the task. Every robot motion shows an approval card that is always
 # asked (moves_robot=True, never auto-approved). All numbers are starting proposals, NOT calibrated: calibrate them
 # from the gate log (gate_verdicts.jsonl, R13) before trusting them.
 config_version: 1
@@ -9,11 +10,15 @@ config_version: 1
 tolerances:
   position_m: 0.02            # palm-to-target error that counts as "there" (C2 pre-grasp pass)
 
-retries:                      # R12 retry guard (src/agentic_humanoids/taskloop/gates.py RetryGuard)
-  max_tries_per_gate: 3       # attempts of one gate on one node (the first try included)
-  identical_failures_escalate: 3   # this many identical failure codes on one gate in a row -> escalate to the user
-  max_replans: 3              # Claude-level plan-graph edits per task
-  wall_clock_s: 900.0         # whole task budget; past it the loop stops and reports
+retries:                      # R12 retry guard (src/agentic_humanoids/taskloop/gates.py RetryGuard). All PER STRATEGY: a
+                              # spent budget makes Claude change the plan, then starts a new strategy (fresh look,
+                              # counters restart, a different plan); it never ends the task and never asks the user
+  max_tries_per_gate: 3       # attempts of one gate on one node between two plan changes (the first try included)
+  identical_failures_escalate: 3   # this many identical failure codes on one gate in a row -> Claude must send a
+                              # changed plan_graph (the same call is refused)
+  max_replans: 3              # plan-graph changes Claude may make inside one strategy; a refused plan, or one that
+                              # executes exactly like the current one, is not counted
+  wall_clock_s: 900.0         # one strategy's time budget; past it a new strategy starts (never an end)
 
 hero:                         # R4 HERO error window (combined with the user's IK-vs-regenerate rule)
   pass_m: 0.02                # |error| < pass_m: pass
@@ -50,16 +55,27 @@ stance:                       # R5 Being-0 stance gate before manipulation (targ
   band_y_m: [-0.35, 0.35]     # lateral offset
   band_z_m: [0.55, 1.20]      # height above the foot soles
 
-perception:                   # C0 target fresh + R9 KnowNo escalation
+perception:                   # C0 target fresh + R9 self-verification (doubt is resolved by sensing, never by asking)
   min_confidence: 0.15        # below: not found (step 0 retries with retry_score_scale). OWLv2 open-vocabulary scores,
                               # not probabilities: the real Gatorade bottle (alone on the desk, 1 candidate) scored 0.29 on
-                              # 2026-12-10 and failed the old 0.35. ambiguity_margin still asks when 2 candidates are close
-  ambiguity_margin: 0.10      # a second candidate within this score of the best -> ask_user, never guess
+                              # 2026-12-10 and failed the old 0.35; the sim box scored 0.58 on 2026-12-18 (a clear pass)
+  ambiguity_margin: 0.10      # a second DISTINCT object within this score of the best -> code disambiguates (below)
+  same_object_overlap: 0.25   # two detections whose robot_base boxes (centre +- extents / 2) overlap by at least this
+                              # fraction of the smaller box, or whose centre lies inside the other box, are ONE physical
+                              # object (a box and one of its faces): merged before the ambiguity test
+  same_object_margin_m: 0.02  # each box is grown by this for that test (depth noise at the edges)
+  disambiguate: [fresh_frame, claude]   # two distinct objects still within ambiguity_margin: locate again on a fresh
+                              # frame, then the Claude-vision locate (its box picks the candidate); still unresolved ->
+                              # C0 fails AMBIGUOUS and the plan's recovery makes a bounded explore move (another viewpoint)
+  track_radius_m: 0.15        # after a reach: the re-perceived candidate within this distance of where the object was
+                              # located before the motion is that object, whatever its rank
   max_age_s: 2.0              # a target older than this (or seen before a motion) is re-located
   vlm_fallback: true          # step 0: when the detector (OWLv2, then colour) finds nothing, or only a candidate below
                               # min_confidence, ask Claude for a box on a fresh frame (locate method=claude; ONE Claude
                               # call; its scores per certain / likely / unsure: configs/taskloop_perceive.yaml vlm_locate)
-  vlm_disagree_iou: 0.30      # Claude's box vs OWLv2's best box on the same frame: IoU below this -> ask_user (AMBIGUOUS)
+  vlm_disagree_iou: 0.30      # Claude's box vs an OWLv2 box on the same frame: IoU at or above this = the same object
+                              # (two sensors agree). Claude's box matching no detector box that scores at least
+                              # vlm_compare_min_score -> C0 AMBIGUOUS (recovery: another viewpoint)
   vlm_compare_min_score: 0.10 # an OWLv2 box counts as a competing answer only at this score or above
 
 monitors:                     # R8 runtime monitors while SONIC plays a motion (breach -> soft stop + structured failure)
@@ -84,9 +100,20 @@ generation:                   # DreamControl live generation (every motion) and 
     # hand mass in tracking: configs/real/g1_real.yaml safety.whole_body.wrist_extra_mass_kg (one source; not repeated here)
 
 context:                      # R3 Inner Monologue + R10 CaP-X context hygiene
-  step_text_max_chars: 400    # one step's feedback text to Claude
-  max_history_chars: 6000     # older steps are summarised past this
+  step_text_max_chars: 600    # one step's feedback text to Claude (result, gate verdict line, scene)
+  max_history_chars: 8000     # older steps are summarised past this
   images_after_first_look: false   # after the first look Claude gets text visual diffs, not images
 
 logging:
   gate_log: gate_verdicts.jsonl   # R13: one line per gate verdict, in the run folder
+
+autonomy:                     # the agent plans and recovers on its own (user directive 2026-12-18)
+  ask_user: false             # false: no ask_user tool, nothing about it in the prompt, ask_user plan nodes refused by
+                              # the static check. true: the tool is offered again; its card always waits for a TYPED
+                              # answer (the sim auto-approve never answers it)
+  max_strategies: 0           # 0: no cap. The run ends only on success (done with every gate passed), the user's Stop
+                              # or rejected card, or a safety stop (fall, soft stop, controller fault). > 0: an opt-in
+                              # cap for tests / unattended runs (status strategy_cap)
+  brain_retries: 3            # LLM call errors in a row before the run ends as `error` (the planner is unreachable)
+  brain_retry_wait_s: 5.0     # wait between those retries
+  max_reflections_chars: 2400 # REFLECT summaries of earlier strategies kept in Claude's prompt (newest kept whole)

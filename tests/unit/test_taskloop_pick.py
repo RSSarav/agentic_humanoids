@@ -59,6 +59,8 @@ class World:
         self.reach_errors = list(reach_errors)  # palm error (robot_base) of each ground_reach, in order (then 0)
         self.grasp_tol_m, self.fov = grasp_tol_m, math.radians(fov_deg)
         self.frame = 0
+        self.weak = 0  # this many grasps close on the box without closure force (contact only): a C4 failure
+        self.weak_now = False
         self.log: list[str] = []
 
     def to_rb(self, p) -> tuple[float, float, float]:
@@ -74,6 +76,8 @@ class World:
         return [self.box[0], self.box[1], self.box[2] + BOX / 2 - 0.01]  # top grasp: palm 1 cm below the top face
 
     def forces(self) -> list[float]:
+        if self.weak_now:
+            return [0.0, 0.0, 1.2, 1.2, 1.2, 0.0]  # touching (>= contact_force_n 1.0) but not closed (< closure_force_n 1.5)
         return [0.0, 0.0, 3.0, 3.0, 3.0, 0.0] if self.held else [0.0] * 6
 
 
@@ -147,8 +151,11 @@ class WorldHands:
     async def approve_and_act(self, cmd, summary) -> ExecutionResult:
         w = self.w
         self.calls.append(cmd)
+        w.weak_now = False
         if cmd.action in ("grasp", "close"):
             w.held = w.palm is not None and math.dist(w.palm, w.grasp_point_w()) <= w.grasp_tol_m
+            if w.held and w.weak > 0:  # the fingers touch the box but do not hold it
+                w.weak, w.held, w.weak_now = w.weak - 1, False, True
         else:
             w.held = False
         return ExecutionResult(motion_id=f"hand{len(self.calls)}", approved=True, streamed=True, completed=True)
@@ -255,15 +262,17 @@ def test_missed_grasp_backs_off_replans_and_retries_with_a_change() -> None:
     assert len(rises) == 2  # stand up empty after the miss, then the lift
 
 
-def test_infeasible_grasp_escalates_and_is_never_forced() -> None:
+def test_infeasible_grasp_is_never_forced_and_never_asked() -> None:
     w = World(box_xy=(1.5, 0.2))
     loop, deps = _loop(w, [{"tool": "plan_graph", "args": PLAN}, *_rest("locate"), EXPLORE, *_rest("grasp_plan"),
-                           {"tool": "ground_reach", "args": {}}, {"tool": "report_infeasible", "args": {"reason": "box too big"}}],
+                           {"tool": "ground_reach", "args": {}}, {"tool": "reflect", "args": {"reason": "the box is wider than the hand opens"}}],
                        planner=planner_for(feasible=False))  # fmt: skip
     out = asyncio.run(loop.run("pick up the box"))
-    assert out.status == "infeasible"
+    assert out.status == "error" and out.strategies == 2      # no terminal 'infeasible': strategy 2 began, then the script ended
     assert not any(k == "ground_reach" for k, _, _ in deps.executor.calls) and not deps.hands.calls
     assert any(g["failure_code"] == "GRASP_INFEASIBLE" for g in loop.gate_log.read())
+    assert deps.asker.questions == [] and all("ask_user" not in p.user for p in deps.brain.prompts)
+    assert "GRASP_INFEASIBLE" in out.reflections[0] and "the box is wider than the hand opens" in out.reflections[0]
 
 
 def test_c5_needs_the_camera_too_and_never_drops_a_held_box() -> None:
@@ -306,17 +315,80 @@ FULL = [{"tool": "plan_graph", "args": PLAN}, *_rest("locate"), EXPLORE, *_rest(
 def test_floor_grasp_below_the_measured_reach_is_reported_before_any_walk() -> None:
     w = World()  # 5.5 cm box on the floor: the top grasp at 4.5 cm is below the ground reach's 0.20 m
     gen = ReachLimitsGenerator()
-    loop, deps = _loop(w, [*FULL[:4], {"tool": "report_infeasible", "args": {"reason": "below the reach: needs a table"}}],
-                       generator=gen)  # fmt: skip
+    loop, deps = _loop(w, list(FULL[:4]), generator=gen)
     out = asyncio.run(loop.run("pick up the box"))
-    assert out.status == "infeasible"
+    assert out.status == "error" and "script exhausted" in out.summary  # the loop itself did not stop: the script ended
     assert [k for k, _, _ in deps.executor.calls] == ["explore"]  # the search turn only: no walk, no reach, no hand
     assert not deps.hands.calls
     log = [g for g in loop.gate_log.read() if g["gate_id"] == "grasp_planned"]
     assert log and log[-1]["failure_code"] == "GRASP_UNREACHABLE" and "min_grasp_z_m" in log[-1]["deciding"]["note"]
-    # both hands tried, each at its own pick stance, before giving up
+    # both hands tried, each at its own pick stance, before the failure goes to Claude
     assert [g["measured"]["probe_rb"][:2] for g in log] == [[0.35, -0.15], [0.35, 0.15]]
-    assert loop.forced is not None and set(loop.forced[0]) == {"ask_user", "report_infeasible"}
+    last = deps.brain.prompts[-1]
+    assert "[GRASP_UNREACHABLE]" in last.user and "never force a reach" in last.user and "ask" not in last.user.split("[GRASP_UNREACHABLE]")[1][:400]
+    assert last.allowed == ["grasp_plan", "plan_graph", "reflect"] and loop.must_replan is None and deps.asker.questions == []
+
+
+class DuplicateDetections(WorldPerceiver):
+    """The 2026-12-18 sim run's view: the box at 0.58, plus a second detection of the SAME box (its front face)."""
+
+    async def locate_rb(self, phrase, method=None, depth_source=None, min_score=None):
+        t = await super().locate_rb(phrase, method, depth_source, min_score)
+        if isinstance(t, NotFound):
+            return t
+        p = t.point_rb
+        face = [round(p[0] - 0.015, 4), p[1], p[2]]
+        return t.model_copy(update={"confidence": 0.58, "second_score": 0.55, "n_candidates": 2, "evidence": {"candidates": [
+            {"score": 0.58, "point_rb": list(p), "extents_m": [BOX] * 3}, {"score": 0.55, "point_rb": face, "extents_m": [0.02, BOX, BOX]}]}})  # fmt: skip
+
+
+def test_replay_of_the_failed_run_duplicate_detection_and_c4_miss_recover_without_asking() -> None:
+    """(g) the failed run's situation: the box detected twice at about 0.58 (old loop: "low confidence / ambiguous" ->
+    ask_user x4 -> infeasible), then a grasp that fails C4. Now: one object (merged), authored recovery, zero questions."""
+    w = World()
+    w.weak = 1  # the first grasp touches the box but does not close on it
+    loop, deps = _loop(w, list(FULL))
+    deps.perceiver = loop.steps.d.perceiver = DuplicateDetections(w)
+    out = asyncio.run(loop.run("pick up the box"))
+    assert out.status == "done" and out.success and out.strategies == 1, out.steps
+    assert deps.asker.questions == [] and out.questions == 0
+    assert all("ask_user" not in p.allowed and "ask_user" not in p.user for p in deps.brain.prompts)
+    log = loop.gate_log.read()
+    c0 = [g for g in log if g["gate_id"] in ("C0_target_fresh", "explore_found") and g["passed"]]
+    assert c0 and all(g["measured"]["merged_same_object"] == 1 and g["measured"]["second_score"] is None for g in c0)
+    assert not [g for g in log if g["failure_code"] in ("AMBIGUOUS", "LOW_CONFIDENCE")]
+    c4 = [(g["passed"], g["failure_code"]) for g in log if g["gate_id"] == "C4_closure"]
+    assert c4 == [(False, "NO_CLOSURE_FORCE"), (True, None)]
+    assert [c.action for c in deps.hands.calls] == ["grasp", "open", "grasp"]  # backed off, then a changed retry (R12)
+    reaches = [c["spec"] for c in deps.generator.calls if c["tool"] == "generate" and c["spec"].kind == "ground_reach"]
+    assert len(reaches) == 2 and reaches[1].seed == 1 and reaches[1].target_rb[2] < reaches[0].target_rb[2]
+    text = "\n".join(out.steps)
+    assert "gate explore_found PASS: score 0.58 >= min 0.15 (OWLv2 detector score, not a probability)" in text   # D2
+    assert "recovery edge grip --any--> grasp (1/2): replay the main path from grasp to grip" in text
+    assert w.held and w.box[2] > 0.5
+
+
+def test_a_strategy_reset_while_crouched_opens_the_hand_and_stands_up_first() -> None:
+    no_edge = {**PLAN, "nodes": [{**n, "recovery": []} if n["id"] == "grip" else n for n in PLAN["nodes"]]}
+    head = [{"tool": "plan_graph", "args": no_edge}, *_rest("locate"), EXPLORE, *_rest("grasp_plan", "walk", "ground_reach", "hand")]
+    reflect = {"tool": "reflect", "args": {"reason": "this top grasp does not work", "gate": "C4_closure", "next": "re-approach"}}
+    # 1. the grasp missed and the robot is still crouched: the reset stands it up for the fresh look
+    w = World()
+    w.weak = 9  # every grasp touches but never closes
+    loop, deps = _loop(w, [*head, reflect, {"tool": "plan_graph", "args": {**no_edge, "reason": "the same plan, other words"}}])
+    loop.lcfg.pick.back_off_on_miss = False  # leave the robot crouched after the miss
+    out = asyncio.run(loop.run("pick up the box"))
+    assert out.strategies == 2 and out.status == "error"
+    assert [c.action for c in deps.hands.calls] == ["grasp"]  # not holding: nothing to open
+    assert [k for k, _, _ in deps.executor.calls][-1] == "rise" and not any(loop.steps.crouched.values())
+    assert "IDENTICAL_STRATEGY" in deps.brain.prompts[-1].user  # the same plan again is not a new strategy
+    assert "fresh_look locate OK" in deps.brain.prompts[-2].user and loop.steps.targets  # re-perceived from scratch
+    # 2. crouched AND holding: the hand opens first (the box stays on its support), then the robot stands up
+    w = World()
+    loop, deps = _loop(w, [*head, reflect])
+    out = asyncio.run(loop.run("pick up the box"))
+    assert [c.action for c in deps.hands.calls] == ["grasp", "open"] and not any(loop.steps.holding.values())
+    assert [k for k, _, _ in deps.executor.calls][-1] == "rise" and w.box[2] < 0.1  # never lifted, never dropped from height
 
 
 def test_grasp_plan_switches_to_the_hand_the_ground_reach_can_use() -> None:

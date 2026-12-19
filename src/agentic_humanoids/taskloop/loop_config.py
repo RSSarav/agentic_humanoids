@@ -22,15 +22,17 @@ from pydantic import Field
 from agentic_humanoids.common.runs import repo_root
 from agentic_humanoids.schemas.base import AHModel
 
-__all__ = ["LoopConfig", "TurnsCfg", "GateThresholdsCfg", "WalkCfg", "LoopStanceCfg", "MotionTextsCfg", "PickCfg", "load_loop_config",
-           "DEFAULT_LOOP_PATH"]  # fmt: skip
+__all__ = ["LoopConfig", "TurnsCfg", "GateThresholdsCfg", "WalkCfg", "LoopStanceCfg", "MotionTextsCfg", "PickCfg", "SafetyCfg",
+           "load_loop_config", "DEFAULT_LOOP_PATH"]  # fmt: skip
 
 #: repository-relative path of the config file
 DEFAULT_LOOP_PATH = "configs/taskloop_loop.yaml"
 
 
 class TurnsCfg(AHModel):
-    """``turns``: Claude decision budgets.
+    """``turns``: Claude decision budgets, all PER STRATEGY: a spent budget starts a new strategy (fresh look, counters
+    restart, a different plan), it never ends the task. ``max_user_questions`` only matters with
+    ``autonomy.ask_user: true``.
 
     Example:
         >>> TurnsCfg().max_invalid_replies
@@ -168,6 +170,26 @@ class PickCfg(AHModel):
     rise_empty_text: str = "stand up with the {hand} hand open"
 
 
+class SafetyCfg(AHModel):
+    """``safety``: what ends a run besides success and the user's Stop: a state the robot cannot continue from.
+
+    ``fall_tilt_deg``: IMU roll / pitch beyond this after a motion = the robot fell. ``soft_stop_ends_run``: a runtime
+    monitor breach soft-stops the motion (R8); ``auto`` ends the run when that stop is the controller's exit
+    (``configs/taskloop_motion.yaml`` ``stream.stop_on_breach: ctrl_c``: Init is needed again) and lets the loop go on
+    when it is ``planner_idle`` (the robot stands in the planner); ``always`` / ``never`` force it.
+    ``max_executor_errors``: motions in a row the executor could not send at all (controller not in walk mode, copy
+    failed, robot tool missing) = a controller fault. Starting proposals, not calibrated.
+
+    Example:
+        >>> SafetyCfg().fall_tilt_deg, SafetyCfg().soft_stop_ends_run
+        (45.0, 'auto')
+    """
+
+    fall_tilt_deg: float = Field(default=45.0, gt=0.0, le=180.0)
+    soft_stop_ends_run: Literal["auto", "always", "never"] = "auto"
+    max_executor_errors: int = Field(default=3, ge=1)
+
+
 class RobotIoCfg(AHModel):
     """``robot_io``: how a real run reads the robot and drives the hands (``taskloop.wiring``).
 
@@ -206,6 +228,7 @@ class LoopConfig(AHModel):
     stance: LoopStanceCfg = Field(default_factory=LoopStanceCfg)
     texts: MotionTextsCfg = Field(default_factory=MotionTextsCfg)
     pick: PickCfg = Field(default_factory=PickCfg)
+    safety: SafetyCfg = Field(default_factory=SafetyCfg)
     robot_io: RobotIoCfg = Field(default_factory=RobotIoCfg)
 
 

@@ -1,9 +1,13 @@
 """Perception gates of the task loop, each a :class:`GateResult` logged with its measured values and thresholds (R13):
 
 * **C0 target fresh** (:func:`check_target`): located, fresh (``perception.max_age_s``), confident
-  (``min_confidence``) and unique; **R9 KnowNo**: a second candidate within ``ambiguity_margin`` or a low score fails
-  with ``AMBIGUOUS`` / ``LOW_CONFIDENCE`` and :func:`ambiguity_question` gives the ``ask_user`` question + options
-  (ask, never guess).
+  (``min_confidence``) and unique. **R9 self-verification** (KnowNo's "know when you do not know", resolved by
+  sensing instead of asking): detections of the SAME physical object (their ``robot_base`` boxes overlap,
+  :func:`same_object`) are merged first (:func:`distinct_candidates`), so a box and one of its faces are one
+  candidate; only a second DISTINCT object within ``ambiguity_margin``, or a low score, fails with ``AMBIGUOUS`` /
+  ``LOW_CONFIDENCE``, and the task loop then disambiguates by itself (a fresh frame, the Claude-vision locate, a
+  bounded explore move). :func:`ambiguity_question` (the ``ask_user`` wording) is used only when
+  ``autonomy.ask_user`` is switched on.
 * **C1 stance** (:func:`check_stance`, R5 Being-0): the target inside the stance band from the measured stance.
 * **C2 pre-grasp** (:class:`PalmVerifier`, R4 HERO): palm by FK on the MEASURED joints + the Inspire palm offset vs
   the intended PALM GOAL = RE-PERCEIVED object centre - ``standoff_m`` x approach direction (the palm is meant to stop
@@ -44,14 +48,15 @@ from agentic_humanoids.taskloop.interfaces import (GATES, FailureExplanation, Ga
                                                    RobotStateObs, VerifyResult, Vote, decide, stance_check, verify_palm)  # fmt: skip
 from agentic_humanoids.taskloop.perceive.config import PerceiveConfig
 
-__all__ = ["check_target", "check_stance", "PalmVerifier", "explain", "ambiguity_question", "LIKELY_CAUSE", "LiftCheck", "check_lift"]
+__all__ = ["check_target", "check_stance", "PalmVerifier", "explain", "ambiguity_question", "LIKELY_CAUSE", "LiftCheck", "check_lift",
+           "same_object", "distinct_candidates"]  # fmt: skip
 
 #: R6 likely causes per failure code (the suggestion Claude gets with the measured values)
 LIKELY_CAUSE: dict[str, tuple[str, str]] = {
     "NOT_FOUND": ("object not in view or not detected", "explore: retry the frame, then ranked hypotheses + small moves"),
     "STALE_TARGET": ("the target was seen before the last motion / too long ago", "locate again"),
-    "LOW_CONFIDENCE": ("weak detection", "retry with colour / lower threshold, or ask the user"),
-    "AMBIGUOUS": ("several candidates score alike", "ask_user which one (KnowNo); never guess"),
+    "LOW_CONFIDENCE": ("weak detection", "retry with colour / lower threshold / Claude vision, then a closer viewpoint (explore)"),
+    "AMBIGUOUS": ("two DISTINCT objects score alike", "a fresh frame, the Claude-vision locate, then another viewpoint (explore)"),
     "OUTSIDE_STANCE_BAND": ("the object is not within reach from this stance", "walk / step to bring it into the band"),
     "HERO_IK_CORRECT": ("tracking / FK error inside the IK window", "ik_correct (goal shifted by -gain x error)"),
     "HERO_REGENERATE": ("the motion ended 10-15 cm off", "regenerate DreamControl with the shifted target"),
@@ -63,6 +68,75 @@ LIKELY_CAUSE: dict[str, tuple[str, str]] = {
 }
 
 
+def _box(c: dict[str, Any], margin: float) -> tuple[list[float], list[float]] | None:
+    pt, ext = c.get("point_rb"), c.get("extents_m")
+    if pt is None or ext is None or len(pt) != 3 or len(ext) != 3:
+        return None
+    return [float(p) - float(e) / 2 - margin for p, e in zip(pt, ext)], [float(p) + float(e) / 2 + margin for p, e in zip(pt, ext)]
+
+
+def same_object(a: dict[str, Any], b: dict[str, Any], overlap: float, margin_m: float) -> bool:
+    """Are two located candidates (``{"point_rb": centre, "extents_m": size}`` in ``robot_base``) the SAME physical
+    object? Yes when their boxes (each grown by ``margin_m``) intersect by at least ``overlap`` of the smaller box's
+    volume, or when one centre lies inside the other's box. A candidate without measured extents is never merged
+    (not provable, so it stays a distinct candidate).
+
+    Example (a 5.5 cm box and a detection of its front face; then a second box 30 cm away):
+        >>> box = {"point_rb": [0.90, 0.00, 0.03], "extents_m": [0.055, 0.055, 0.055]}
+        >>> face = {"point_rb": [0.885, 0.005, 0.03], "extents_m": [0.02, 0.05, 0.05]}
+        >>> other = {"point_rb": [0.90, 0.30, 0.03], "extents_m": [0.055, 0.055, 0.055]}
+        >>> same_object(box, face, 0.25, 0.02), same_object(box, other, 0.25, 0.02), same_object(box, {"point_rb": [0.9, 0, 0.03]}, 0.25, 0.02)
+        (True, False, False)
+    """
+    ba, bb = _box(a, margin_m), _box(b, margin_m)
+    if ba is None or bb is None:
+        return False
+    for (lo, hi), c in ((ba, b["point_rb"]), (bb, a["point_rb"])):
+        if all(l <= float(x) <= h for l, x, h in zip(lo, c, hi)):
+            return True
+    inter, va, vb = 1.0, 1.0, 1.0
+    for k in range(3):
+        inter *= max(0.0, min(ba[1][k], bb[1][k]) - max(ba[0][k], bb[0][k]))
+        va *= ba[1][k] - ba[0][k]
+        vb *= bb[1][k] - bb[0][k]
+    small = min(va, vb)
+    return small > 0 and inter / small >= overlap
+
+
+def distinct_candidates(obs: TargetObs, overlap: float, margin_m: float) -> tuple[float | None, int, int]:
+    """The best candidate's DISTINCT rivals after merging detections of the same physical object
+    (:func:`same_object` against the chosen candidate and against each other): ``(runner-up score or None, number of
+    distinct candidates, detections merged away)``. Without a candidate list in ``evidence`` (or without extents)
+    nothing can be merged: the observation's own ``second_score`` / ``n_candidates`` are returned.
+
+    Example (the failed sim run's situation made worse: the box at 0.58 and a 0.56 detection of the same box):
+        >>> t = TargetObs(phrase="box", point_rb=(0.9, 0.0, 0.03), extents_m=(0.055, 0.055, 0.055), confidence=0.58, second_score=0.56,
+        ...               n_candidates=2, frame_id="f", stamp=0.0, evidence={"candidates": [
+        ...                   {"score": 0.58, "point_rb": [0.9, 0.0, 0.03], "extents_m": [0.055, 0.055, 0.055]},
+        ...                   {"score": 0.56, "point_rb": [0.885, 0.005, 0.03], "extents_m": [0.02, 0.05, 0.05]}]})
+        >>> t.is_ambiguous(0.15, 0.1), distinct_candidates(t, 0.25, 0.02)
+        (True, (None, 1, 1))
+        >>> distinct_candidates(t.model_copy(update={"evidence": {}}), 0.25, 0.02)
+        (0.56, 2, 0)
+    """
+    cands = [c for c in (obs.evidence or {}).get("candidates") or [] if isinstance(c, dict) and c.get("point_rb") is not None]
+    if len(cands) < 2:
+        return obs.second_score, obs.n_candidates, 0
+    kept: list[dict[str, Any]] = [{"point_rb": list(obs.point_rb), "extents_m": list(obs.extents_m) if obs.extents_m else cands[0].get("extents_m"),
+                                   "score": obs.confidence}]  # fmt: skip
+    merged = 0
+    for c in sorted(cands[1:], key=lambda c: -float(c.get("score", 0))):
+        if any(same_object(k, c, overlap, margin_m) for k in kept):
+            merged += 1
+        else:
+            kept.append(c)
+    unseen = max(0, obs.n_candidates - len(cands))  # candidates beyond the evidence list: not provably the same -> distinct
+    second = max((float(c.get("score", 0)) for c in kept[1:]), default=None)
+    if unseen and obs.second_score is not None and second is None:
+        second = obs.second_score
+    return (None if second is None else round(second, 3)), len(kept) + unseen, merged
+
+
 def _log(log: GateLog | None, g: GateResult, **extra: Any) -> GateResult:
     if log is not None:
         log.write(g, **extra)
@@ -71,7 +145,8 @@ def _log(log: GateLog | None, g: GateResult, **extra: Any) -> GateResult:
 
 def check_target(obs: TargetObs | NotFound, cfg: TaskloopConfig, node_id: str = "locate", attempt: int = 1, now: float | None = None,
                  log: GateLog | None = None) -> GateResult:  # fmt: skip
-    """C0: located, fresh, confident, unambiguous (R9). Codes NOT_FOUND / STALE_TARGET / LOW_CONFIDENCE / AMBIGUOUS.
+    """C0: located, fresh, confident, unambiguous (R9; detections of the same physical object are merged first:
+    :func:`distinct_candidates`). Codes NOT_FOUND / STALE_TARGET / LOW_CONFIDENCE / AMBIGUOUS.
 
     Example:
         >>> c = TaskloopConfig()
@@ -92,14 +167,17 @@ def check_target(obs: TargetObs | NotFound, cfg: TaskloopConfig, node_id: str = 
                    threshold=thr, failure_code="NOT_FOUND", explanation=obs.reason)  # fmt: skip
         return _log(log, g, phrase=obs.phrase)
     age = obs.age_s(now)
-    m = {"score": obs.confidence, "second_score": obs.second_score, "n_candidates": obs.n_candidates, "age_s": round(age, 2),
+    second, n, merged = distinct_candidates(obs, p.same_object_overlap, p.same_object_margin_m)
+    m = {"score": obs.confidence, "second_score": second, "n_candidates": n, "age_s": round(age, 2),
          "point_rb": [round(x, 3) for x in obs.point_rb]}  # fmt: skip
+    if merged:
+        m["merged_same_object"] = merged
     code = None
     if age > p.max_age_s:
         code = "STALE_TARGET"
     elif obs.confidence < p.min_confidence:
         code = "LOW_CONFIDENCE"
-    elif obs.is_ambiguous(p.min_confidence, p.ambiguity_margin):
+    elif second is not None and obs.confidence - second < p.ambiguity_margin:
         code = "AMBIGUOUS"
     v = Vote(source=gd.deciding_sensor, sensor_kind=gd.sensor_kind, passed=code is None, value=obs.confidence)
     g = decide(gd.gate_id, node_id, attempt, v, measured=m, threshold=thr, failure_code=code,
@@ -125,7 +203,8 @@ def check_stance(obs: TargetObs, cfg: TaskloopConfig, node_id: str = "approach",
 
 
 def ambiguity_question(obs: TargetObs) -> tuple[str, list[str]]:
-    """R9 KnowNo: the ``ask_user`` question and options for an ambiguous target (candidates from ``evidence``).
+    """The ``ask_user`` question and options for an ambiguous target (candidates from ``evidence``). Only used when
+    ``autonomy.ask_user`` is switched on: by default the loop disambiguates by sensing and never asks.
 
     Example:
         >>> t = TargetObs(phrase="cup", point_rb=(0.4, 0.1, 0.8), confidence=0.6, second_score=0.55, n_candidates=2, frame_id="f", stamp=0.0,

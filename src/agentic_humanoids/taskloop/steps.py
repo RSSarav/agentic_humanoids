@@ -15,13 +15,22 @@ occupancy, explore history and budget, the last reach per hand) and runs one too
 * R6 REFLECT: every failure carries a :class:`FailureExplanation` (gate, measured vs threshold, tried, likely cause).
 * R7 Text2Motion / AutoTAMP: ``MotionGenerator.feasibility`` before every generation.
 * R8 DoReMi / Code-as-Monitor: the Monitor runs inside the Executor; a breach (the Executor soft-stops) becomes a
-  ``motion_done`` failure ``MONITOR_<KIND>`` for Claude.
-* R9 KnowNo: an ambiguous / low-confidence detection fails C0 with ``escalate_user`` (the loop then allows only
-  ``ask_user`` / ``report_infeasible``).
+  ``motion_done`` failure ``MONITOR_<KIND>`` for Claude, or a SAFETY STOP (``StepResult.stop == "safety"``, the run
+  ends) when the robot cannot continue from it: the soft stop was the controller's exit
+  (``safety.soft_stop_ends_run``), the IMU says the robot fell (``safety.fall_tilt_deg``), or
+  ``safety.max_executor_errors`` motions in a row could not be sent (controller fault).
+* R9 self-verification (KnowNo's doubt, resolved by SENSING, never by asking): detections of the same physical
+  object are merged (3D box overlap, ``perceive.verify.distinct_candidates``); two DISTINCT candidates within the
+  margin, a low score or a detector / Claude-vision disagreement are settled by code (:meth:`Steps._settle`: a
+  second look on a fresh frame, then the Claude-vision locate whose box must coincide with one detector candidate);
+  still unresolved = C0 fails ``AMBIGUOUS`` / ``LOW_CONFIDENCE`` and the plan's recovery makes a bounded explore move
+  (another viewpoint). After a reach the re-perceived object is the candidate within ``perception.track_radius_m``
+  of where it was; a doubtful re-perception may only confirm a pass, never drive a correction.
 * R11 verifier rule: C3 / C4 / C5 / C8 decided by Inspire finger force, C0 / C1 / C2 / C7 by geometry.
 * R12: :class:`~agentic_humanoids.taskloop.gates.RetryGuard` before every generated motion (identical retry
-  refused, per-gate cap, identical-failure escalation); explore moves are bounded by the explore caps instead
-  (each move changes the viewpoint, so a repeated move is progress, not an identical retry).
+  refused, per-gate cap; identical failures / a spent gate budget set ``StepResult.replan``: Claude must change the
+  plan); explore moves are bounded by the explore caps instead (each move changes the viewpoint, so a repeated move
+  is progress, not an identical retry).
 * R13: every verdict goes to the gate log (``GateLog``) and to a ``detector_status`` card.
 
 Example (scripted fakes: a reach 5 cm short is corrected once by IK and then passes):
@@ -89,9 +98,10 @@ class Deps:
 @dataclass
 class StepResult:
     """One tool call's outcome for the loop: ok, a short text for Claude (R3), the deciding gate verdict, the R6
-    explanation of a failure, ``stop`` (``"rejected"``: the user rejected a motion, the task ends),
-    ``escalate_user`` (R9 / R12: only ``ask_user`` / ``report_infeasible`` are allowed next), ``skipped`` (the node's
-    postcondition already held: nothing done).
+    explanation of a failure, ``stop`` (``"rejected"``: the user rejected a motion card; ``"safety"``: a state the
+    robot cannot continue from; either ends the run), ``replan`` (R12: the local retries of this step are over, the
+    loop demands a changed plan from Claude; never a question to the user), ``skipped`` (the node's postcondition
+    already held: nothing done).
 
     Example:
         >>> StepResult(ok=False, text="x", stop="rejected").stop
@@ -103,7 +113,7 @@ class StepResult:
     gate: GateResult | None = None
     failure: FailureExplanation | None = None
     stop: str | None = None
-    escalate_user: bool = False
+    replan: bool = False
     skipped: bool = False
     motions: int = 0
 
@@ -276,6 +286,25 @@ class Steps:
         self.tried: dict[str, list[str]] = {}
         self.n_motions = 0
         self.last_motion_text = ""
+        self.strategy = 1  # the strategy the verdicts belong to (gate log); the loop bumps it at a strategy reset
+        self.exec_errors = 0  # motions in a row the executor could not send (safety.max_executor_errors)
+        self._f = _Flow()
+
+    def new_strategy(self, guard: RetryGuard, strategy: int) -> None:
+        """A strategy reset (the loop, after a spent budget): forget everything PERCEIVED and PLANNED (targets, grasp
+        plans, explore history and budgets, reach contexts, what was tried, the pick-retry counts) so the new
+        strategy starts from a fresh look; the PHYSICAL state (what the hands hold, crouched, the motion count) stays.
+
+        Example:
+            >>> st = Steps(None, None, None, None, None); st.holding["right"] = True; st.tried["reach"] = ["x"]
+            >>> st.new_strategy(RetryGuard(TaskloopConfig()), 2); st.tried, st.holding["right"], st.strategy
+            ({}, True, 2)
+        """
+        self.guard, self.strategy = guard, strategy
+        for d in (self.targets, self.frames, self.grasp, self.grasp_hand, self.grasp_frame, self.pick_ref, self.pick_retries,
+                  self.explore_steps, self.explore_disp, self.reach, self.place_goal, self.last_spec, self.tried):  # fmt: skip
+            d.clear()
+        self.fresh.clear()
         self._f = _Flow()
 
     # ------------------------------------------------------------------ shared helpers
@@ -288,10 +317,14 @@ class Steps:
         """
         out = {}
         for k, t in self.targets.items():
-            out[k] = f"{_p(t.point_rb)} conf {t.confidence:.2f}, {'fresh' if k in self.fresh else 'stale (robot moved)'}"
+            out[k] = (f"{_p(t.point_rb)} m, score {t.confidence:.2f} (C0 PASS: min {self.cfg.perception.min_confidence:g}), "
+                      f"{'fresh' if k in self.fresh else 'stale (robot moved): re-located automatically when needed'}")  # fmt: skip
         held = [h for h, v in self.holding.items() if v]
         if held:
             out["hands"] = "holding: " + ", ".join(held)
+        low = [h for h, v in self.crouched.items() if v]
+        if low:
+            out["posture"] = "crouched after a ground reach (" + ", ".join(low) + " hand down): code stands up before any walk / new reach"
         return out
 
     def _moved(self) -> None:
@@ -312,7 +345,7 @@ class Steps:
                     passed=passed, value=value, note=note)  # fmt: skip
         g = decide(gate_id, node_id, self._attempt(node_id, gate_id), vote, secondary, measured, threshold,
                    override_code if passed else (code or "GATE_FAILED"), note)  # fmt: skip
-        self.gate_log.write(g, task=self.task, graph_version=self.graph_version)
+        self.gate_log.write(g, task=self.task, graph_version=self.graph_version, strategy=self.strategy)
         self.ev.gate(cid, g)
         return g
 
@@ -321,18 +354,24 @@ class Steps:
         return StepResult(ok=False, text=text, gate=g, failure=f, **kw)
 
     def _refused(self, cid: str | None, node_id: str, gate_id: str, code: str, text: str, measured: dict[str, Any] | None = None,
-                 threshold: dict[str, Any] | None = None, suggestion: str = "", escalate_user: bool = False) -> StepResult:  # fmt: skip
+                 threshold: dict[str, Any] | None = None, suggestion: str = "", replan: bool = False) -> StepResult:  # fmt: skip
         g = self._verdict(cid, gate_id, node_id, False, measured=measured or {}, threshold=threshold or {}, code=code,
                           source="task_loop_limits", note=text)  # fmt: skip
-        return self._fail(g, text, text, suggestion, escalate_user=escalate_user)
+        return self._fail(g, text, text, suggestion, replan=replan)
 
     def _guard_refusal(self, cid: str | None, node_id: str, gate_id: str, reason: str) -> StepResult:
-        user = "identical failures" in reason or "wall-clock" in reason
-        code = "IDENTICAL_RETRY" if reason.startswith("identical retry") else ("ESCALATE" if user else "GATE_BUDGET_SPENT")
-        sug = ("change something (re-perceive, another stance, grasp type or standoff)" if code == "IDENTICAL_RETRY"
-               else "ask the user" if user else "replan (plan_graph) or report_infeasible")  # fmt: skip
+        """An R12 refusal as a failure for Claude. An identical retry: change the request. Identical failures, a spent
+        gate budget or the strategy clock: the local retries are over (``replan``: Claude must change the plan)."""
+        if reason.startswith("identical retry"):
+            code, replan, sug = "IDENTICAL_RETRY", False, "change something (re-locate, another stance, hand, grasp type or standoff)"
+        elif "identical failures" in reason:
+            code, replan, sug = "IDENTICAL_FAILURES", True, "the same failure repeats: send a new plan_graph that does this step differently"
+        elif "wall clock" in reason:
+            code, replan, sug = "STRATEGY_CLOCK", True, "this strategy's time is spent: a new strategy starts from a fresh look"
+        else:
+            code, replan, sug = "GATE_BUDGET_SPENT", True, "this gate's tries are spent: send a new plan_graph with a different approach"
         self.ev.note(0, f"retry refused on {node_id}/{gate_id}: {reason}")
-        return self._refused(cid, node_id, gate_id, code, f"refused: {reason}", suggestion=sug, escalate_user=user)
+        return self._refused(cid, node_id, gate_id, code, f"refused: {reason}", suggestion=sug, replan=replan)
 
     # ------------------------------------------------------------------ perception
     async def _locate_once(self, cid: str | None, phrase: str, method: str | None = None, depth_source: str | None = None,
@@ -374,7 +413,7 @@ class Steps:
                 r = c
             elif isinstance(r, NotFound):
                 r = c.model_copy(update={"reason": f"{c.reason}; detector: {r.reason}"[:400], "tried": tried})
-            else:  # Claude saw nothing, the detector had a weak candidate: keep it (C0 asks the user on its low score)
+            else:  # Claude saw nothing, the detector had a weak candidate: keep it (C0 fails LOW_CONFIDENCE: explore closer)
                 r.evidence["claude_not_found"] = c.reason[:200]
         if isinstance(r, NotFound):
             self.ev.not_found(cid, tool, r)
@@ -388,8 +427,63 @@ class Steps:
                           numbers={"confidence": r.confidence, "second_score": r.second_score, "n_candidates": r.n_candidates})  # fmt: skip
         return r, tried
 
-    def _c0(self, cid: str | None, node_id: str, gate_id: str, phrase: str, r: TargetObs | NotFound, tried: list[str]) -> StepResult:
-        """C0 / explore_found verdict of a locate result; a good target is stored as fresh."""
+    def _doubt(self, r: TargetObs) -> tuple[str | None, float | None, int, int]:
+        """R9: is the located target doubtful? ``(code or None, distinct runner-up score, distinct candidates,
+        duplicate detections merged)`` after merging detections of the same physical object."""
+        from agentic_humanoids.taskloop.perceive.verify import distinct_candidates
+
+        p = self.cfg.perception
+        second, n, merged = distinct_candidates(r, p.same_object_overlap, p.same_object_margin_m)
+        code = None
+        if r.confidence < p.min_confidence:
+            code = "LOW_CONFIDENCE"
+        elif (second is not None and r.confidence - second < p.ambiguity_margin) or (r.evidence or {}).get("vlm_disagree"):
+            code = "AMBIGUOUS"
+        return code, second, n, merged
+
+    async def _settle(self, cid: str | None, tool: str, phrase: str, r: TargetObs, tried: list[str]) -> tuple[TargetObs, str | None]:
+        """R9 self-verification: settle a doubtful detection by SENSING (``perception.disambiguate``), never by asking
+        and never by guessing. ``fresh_frame``: locate once more on a new frame; a result without doubt is taken.
+        ``claude``: the Claude-vision locate on a new frame; its object is taken only when it coincides in 3D with one
+        candidate of the doubtful detection (two sensors agree on that candidate) or, with no candidate geometry to
+        compare, when its box agrees with the detector's best box (``vlm_disagree`` false). Returns ``(target, how it
+        was settled or None)``; None = still doubtful (C0 fails, the plan's recovery changes the viewpoint)."""
+        from agentic_humanoids.taskloop.perceive.verify import same_object
+
+        p = self.cfg.perception
+        code = self._doubt(r)[0]
+        if code is None:
+            return r, None
+        cands = [c for c in (r.evidence or {}).get("candidates") or [] if isinstance(c, dict)]
+        for how in p.disambiguate:
+            if how == "fresh_frame":
+                tried.append("second look")
+                self.ev.stage(cid, tool, "perceive", "running", f"'{phrase}' {code.lower().replace('_', ' ')}: looking again on a fresh frame")
+                r2 = await self._locate_once(cid, phrase)
+                if isinstance(r2, TargetObs):
+                    if self._doubt(r2)[0] is None:
+                        return r2, "a second look on a fresh frame"
+                    r, cands = r2, [c for c in (r2.evidence or {}).get("candidates") or [] if isinstance(c, dict)]
+            elif how == "claude" and "claude" not in tried:
+                tried.append("claude")
+                self.ev.stage(cid, tool, "perceive", "running", f"'{phrase}' still {code.lower().replace('_', ' ')}: Claude vision picks "
+                              "the object on a fresh frame; its box must coincide with a detector candidate")  # fmt: skip
+                c = await self._locate_once(cid, phrase, "claude")
+                if not isinstance(c, TargetObs) or c.confidence < p.min_confidence:
+                    continue
+                me = {"point_rb": list(c.point_rb), "extents_m": list(c.extents_m) if c.extents_m else None}
+                hit = next((k for k in cands if same_object(k, me, p.same_object_overlap, p.same_object_margin_m)), None)
+                agree = (c.evidence or {}).get("vlm_disagree") is False
+                if hit is not None or (agree and not any(k.get("extents_m") for k in cands)):
+                    c = c.model_copy(update={"second_score": None, "n_candidates": 1,
+                                             "evidence": {**c.evidence, "vlm_disagree": False, "detector_candidates": len(cands) or r.n_candidates}})  # fmt: skip
+                    return c, "Claude vision (its box coincides with one detector candidate)"
+        return r, None
+
+    async def _c0(self, cid: str | None, node_id: str, gate_id: str, phrase: str, r: TargetObs | NotFound, tried: list[str],
+                  tool: str = "locate") -> StepResult:  # fmt: skip
+        """C0 / explore_found verdict of a locate result (R9: duplicates of one object merged, doubt settled by
+        sensing in :meth:`_settle`); a good target is stored as fresh."""
         p = self.cfg.perception
         thr = {"min_confidence": p.min_confidence, "ambiguity_margin": p.ambiguity_margin}
         if isinstance(r, NotFound):
@@ -397,13 +491,19 @@ class Steps:
                               threshold=thr, code="NOT_FOUND", note=r.reason)  # fmt: skip
             return self._fail(g, f"'{phrase}' not found ({r.reason})", "not in the head camera's view",
                               "explore: rank where it most likely is and make one small bounded move")  # fmt: skip
+        r, how = await self._settle(cid, tool, phrase, r, tried)
+        code, second, n, merged = self._doubt(r)
         ev = r.evidence or {}
-        if r.is_ambiguous(p.min_confidence, p.ambiguity_margin) or ev.get("vlm_disagree"):
-            low = r.confidence < p.min_confidence
-            code = "LOW_CONFIDENCE" if low else "AMBIGUOUS"
-            measured = {"confidence": round(r.confidence, 3), "second_score": r.second_score, "n_candidates": r.n_candidates}
+        measured: dict[str, Any] = {"confidence": round(r.confidence, 3), "second_score": second, "n_candidates": n, "method": r.method}
+        if merged:
+            measured["merged_same_object"] = merged
+        if how:
+            measured["resolved_by"] = how
+        if code is not None:
+            low = code == "LOW_CONFIDENCE"
             if ev.get("vlm_iou") is not None:
                 measured["vlm_iou"] = ev["vlm_iou"]
+            measured["tried"] = "/".join(tried)
             g = self._verdict(cid, gate_id, node_id, False, value=r.confidence, measured=measured,
                               threshold=thr | ({"vlm_disagree_iou": p.vlm_disagree_iou} if ev.get("vlm_disagree") else {}), code=code)  # fmt: skip
             claude = ev.get("claude") or {}
@@ -414,21 +514,27 @@ class Steps:
                 why = (f"Claude's box and the detector's best box (score {ev.get('detector_score')}) disagree: IoU "
                        f"{ev.get('vlm_iou')} < {p.vlm_disagree_iou:g}")  # fmt: skip
             else:
-                why = f"{r.n_candidates} candidates, scores {r.confidence:.2f} vs {r.second_score:.2f} (margin {p.ambiguity_margin:g})"
-            self.ev.stage(cid, "locate", "localize", "failed", f"seen at {_p(r.point_rb)} m but gate {gate_id} {code}: {why}; "
-                          "Claude asks you instead of guessing", f"gate {gate_id}",
-                          numbers={"confidence": r.confidence, "min_confidence": p.min_confidence, "second_score": r.second_score,
-                                   "n_candidates": r.n_candidates})  # fmt: skip
+                why = (f"{n} DISTINCT objects match, scores {r.confidence:.2f} vs {second:.2f} (margin {p.ambiguity_margin:g}); a second "
+                       "look and Claude vision did not settle it")  # fmt: skip
+            self.ev.stage(cid, tool, "localize", "failed", f"seen at {_p(r.point_rb)} m but gate {gate_id} {code}: {why}; "
+                          "the robot looks from another viewpoint instead of guessing", f"gate {gate_id}",
+                          numbers={"confidence": r.confidence, "min_confidence": p.min_confidence, "second_score": second,
+                                   "n_candidates": n})  # fmt: skip
             return self._fail(g, f"'{phrase}' {code.lower().replace('_', ' ')}: {why}", why,
-                              "ask_user which one / whether it is the right object (never guess)", escalate_user=True)  # fmt: skip
+                              "explore: one bounded move to another viewpoint (a step closer / to the side), then it is re-located")  # fmt: skip
         k = _k(phrase)
         self.targets[k] = r
         self.fresh.add(k)
-        g = self._verdict(cid, gate_id, node_id, True, value=round(r.confidence, 3),
-                          measured={"confidence": round(r.confidence, 3), "second_score": r.second_score, "n_candidates": r.n_candidates,
-                                    "point_rb": [round(x, 3) for x in r.point_rb]}, threshold=thr)  # fmt: skip
+        measured["point_rb"] = [round(x, 3) for x in r.point_rb]
+        g = self._verdict(cid, gate_id, node_id, True, value=round(r.confidence, 3), measured=measured, threshold=thr)
+        if merged or how:
+            self.ev.stage(cid, tool, "localize", "ok", f"'{phrase}': " + "; ".join(
+                ([f"{merged} more detection(s) overlap the same object in 3D: merged, one object"] if merged else [])
+                + ([f"doubt settled by {how}"] if how else [])), f"gate {gate_id}",
+                numbers={"confidence": r.confidence, "second_score": second, "n_candidates": n})  # fmt: skip
         ext = f", extents {_p(r.extents_m)} m" if r.extents_m else ""
-        return StepResult(ok=True, text=f"'{phrase}' at {_p(r.point_rb)} m conf {r.confidence:.2f}{ext}", gate=g)
+        return StepResult(ok=True, text=f"'{phrase}' at {_p(r.point_rb)} m, score {r.confidence:.2f}{ext}"
+                          + (f" ({merged} duplicate detection(s) of it merged)" if merged else "") + (f" (settled by {how})" if how else ""), gate=g)  # fmt: skip
 
     async def fresh_target(self, cid: str | None, tool: str, node_id: str, phrase: str) -> TargetObs | StepResult:
         """The target, re-located first when stale (seen before the last motion, or older than ``max_age_s``).
@@ -440,11 +546,12 @@ class Steps:
         if t is not None and k in self.fresh and t.age_s(self.wall()) <= self.cfg.perception.max_age_s:
             return t
         r, tried = await self._locate_retries(cid, tool, phrase)
-        res = self._c0(cid, node_id, "C0_target_fresh", phrase, r, tried)
+        res = await self._c0(cid, node_id, "C0_target_fresh", phrase, r, tried, tool)
         return self.targets[k] if res.ok else res
 
     async def locate(self, cid: str | None, node: SubtaskNode, args: dict[str, Any]) -> StepResult:
-        """The ``locate`` tool: step-0 retries, C0 (R9 ambiguity -> ask the user), then the node's own gate if another.
+        """The ``locate`` tool: step-0 retries, C0 (R9: duplicates merged, doubt settled by sensing), then the node's
+        own gate if another.
 
         Example:
             >>> import asyncio
@@ -457,7 +564,7 @@ class Steps:
         """
         phrase = args["object"]
         r, tried = await self._locate_retries(cid, "locate", phrase, args.get("method"), args.get("depth_source"), args.get("min_score"))
-        res = self._c0(cid, node.id, "C0_target_fresh", phrase, r, tried)
+        res = await self._c0(cid, node.id, "C0_target_fresh", phrase, r, tried)
         if not res.ok and res.failure is not None and res.failure.failure_code == "NOT_FOUND":
             hyps = await self.d.perceiver.hypotheses(phrase, self.explore_steps.get(_k(phrase), []))
             if hyps:
@@ -498,21 +605,66 @@ class Steps:
                 return self._fail(g, f"executor refused the motion: {res.note}", "export checks"), res
             self.ev.stage(cid, tool, "execute", "skipped", f"rejected by the user{': ' + res.note if res.note else ''}")
             return StepResult(ok=False, text=f"the user rejected '{s.text}'{': ' + res.note if res.note else ''}", stop="rejected"), res
+        fell = await self._fell(cid, tool, node_id) if res.streamed else None
+        if fell is not None:
+            return fell, res
         if res.breach is not None:
             b, m = res.breach, self.cfg.monitors
-            thr = {"tilt": m.tilt_deg, "force": m.unexpected_force_n, "tracking": m.tracking_error_rad}[b.monitor]
-            self.ev.stage(cid, tool, "execute", "failed", f"soft stop: {b.monitor} {b.value:.2f} > {b.threshold:.2f} at {b.t_s:.2f} s")
+            thr = {"tilt": m.tilt_deg, "force": m.unexpected_force_n, "tracking": m.tracking_error_rad}.get(b.monitor, b.threshold)
+            ends = self._soft_stop_ends()
+            self.ev.stage(cid, tool, "execute", "failed", f"soft stop: {b.monitor} {b.value:.2f} > {b.threshold:.2f} at {b.t_s:.2f} s"
+                          + (" (the controller exited: safety stop, the run ends)" if ends else ""))  # fmt: skip
             g = self._verdict(cid, "motion_done", node_id, False, value=b.value, measured={b.monitor: round(b.value, 3), "t_s": round(b.t_s, 2)},
                               threshold={b.monitor: thr}, code=f"MONITOR_{b.monitor.upper()}", note=b.detail)  # fmt: skip
             cause = {"tilt": "balance disturbed (IMU tilt)", "force": "unexpected hand contact (collision?)",
-                     "tracking": "SONIC could not track the reference (joint error)"}[b.monitor]  # fmt: skip
-            return self._fail(g, f"motion soft-stopped by the {b.monitor} monitor", cause,
-                              "re-perceive, then a gentler / different motion, or report_infeasible"), res  # fmt: skip
+                     "tracking": "SONIC could not track the reference (joint error)"}.get(b.monitor, "the monitor could not read the robot state")  # fmt: skip
+            if ends:
+                return self._fail(g, f"SAFETY STOP: motion soft-stopped by the {b.monitor} monitor and the controller exited (Init is needed "
+                                  "again)", cause, "check the robot, Init, then start the task again", stop="safety"), res  # fmt: skip
+            return self._fail(g, f"motion soft-stopped by the {b.monitor} monitor (the robot stands)", cause,
+                              "re-locate, then a gentler / different motion (another stance, a smaller move)"), res  # fmt: skip
         if not res.completed:
             g = self._verdict(cid, "motion_done", node_id, False, code=f"STREAM_{res.stop.upper()}", source="executor", note=res.note or "")
-            return self._fail(g, f"motion did not complete ({res.stop}{': ' + res.note if res.note else ''})", res.note or res.stop), res
+            txt = f"motion did not complete ({res.stop}{': ' + res.note if res.note else ''})"
+            if res.streamed and self._soft_stop_ends():  # sent, then soft-stopped on a link / stream error: the controller exited
+                return self._fail(g, f"SAFETY STOP: {txt}; the controller was soft-stopped", res.note or res.stop,
+                                  "check the robot and the link, Init, then start the task again", stop="safety"), res  # fmt: skip
+            if not res.streamed:
+                self.exec_errors += 1
+                if self.exec_errors >= self.lcfg.safety.max_executor_errors:
+                    return self._fail(g, f"SAFETY STOP: {self.exec_errors} motions in a row could not be sent ({txt}): controller fault",
+                                      res.note or res.stop, "check the controller (walk mode) and the link", stop="safety"), res  # fmt: skip
+            return self._fail(g, txt, res.note or res.stop, "nothing was sent: retry once, else a different motion"), res
+        self.exec_errors = 0
         self.ev.stage(cid, tool, "execute", "ok", f"played on the robot ({res.duration_s or motion.duration_s:.1f} s)")
         return None, res
+
+    def _soft_stop_ends(self) -> bool:
+        """``safety.soft_stop_ends_run``: does a soft stop end the run? ``auto`` = the executor's breach stop is the
+        controller's exit (its motion config ``stream.stop_on_breach == "ctrl_c"``; an executor without that config,
+        e.g. a dry run or a test fake, did not stop a controller)."""
+        mode = self.lcfg.safety.soft_stop_ends_run
+        if mode != "auto":
+            return mode == "always"
+        stream = getattr(getattr(self.d.executor, "mc", None), "stream", None)
+        return getattr(stream, "stop_on_breach", None) == "ctrl_c"
+
+    async def _fell(self, cid: str | None, tool: str, node_id: str) -> StepResult | None:
+        """After a streamed motion: IMU roll / pitch beyond ``safety.fall_tilt_deg`` = the robot fell (safety stop)."""
+        if self.d.state is None:
+            return None
+        try:
+            tilt = float((await self.d.state.read()).tilt_deg())
+        except Exception:  # noqa: BLE001 - no state: the fall check cannot run; the motion's own verdict goes on
+            return None
+        lim = self.lcfg.safety.fall_tilt_deg
+        if tilt <= lim:
+            return None
+        self.ev.stage(cid, tool, "execute", "failed", f"IMU tilt {tilt:.0f} deg > {lim:g} deg after the motion: the robot fell")
+        g = self._verdict(cid, "motion_done", node_id, False, value=round(tilt, 1), measured={"tilt_deg": round(tilt, 1)},
+                          threshold={"fall_tilt_deg": lim}, code="FALL", source="imu_tilt", note="fell during / after the motion")  # fmt: skip
+        return self._fail(g, f"SAFETY STOP: the robot fell (IMU tilt {tilt:.0f} deg > {lim:g} deg)", "lost balance",
+                          "stand the robot up, Init, then start the task again", stop="safety")  # fmt: skip
 
     async def _run_motion(self, cid: str | None, tool: str, node_id: str, gate_id: str, spec: DCMotionSpec, summary: str,
                           expect_contact: bool = False) -> tuple[StepResult | None, GeneratedMotion | None, ExecutionResult | None]:  # fmt: skip
@@ -525,7 +677,8 @@ class Steps:
             g = self._verdict(cid, gate_id, node_id, False, measured={"reachable": feas.reachable, "ik_solvable": feas.ik_solvable,
                               "joint_limits_ok": feas.joint_limits_ok, "stance_ok": feas.stance_ok}, code="INFEASIBLE",
                               source="feasibility_check", note="; ".join(feas.reasons))  # fmt: skip
-            sug = "walk closer / change stance" if not (feas.reachable and feas.stance_ok) else "change the motion or report_infeasible"
+            sug = ("walk closer / change stance" if not (feas.reachable and feas.stance_ok) else
+                   "change the motion (another hand, grasp or stance), or reflect + replan if this approach cannot work")  # fmt: skip
             return self._fail(g, "infeasible before generating: " + "; ".join(feas.reasons)[:250], "; ".join(feas.reasons), sug), None, None
         self.ev.stage(cid, tool, "plan", "ok", "feasible: reachable, IK solvable, joint limits ok", "feasibility (before generating)",
                       {"standoff_m": spec.standoff_m, **self.ev.goal_numbers(spec)})  # fmt: skip
@@ -560,9 +713,13 @@ class Steps:
                                  "object); a bare target_rb is refused", suggestion="locate the object, then dc_motion with object")  # fmt: skip
         target, standoff = None, None
         t = None
+        n_up, stop = await self._stand_up(cid, "dc_motion", node.id, f"before the {kind}")
+        if stop is not None:
+            return stop
         if phrase:
             t = await self.fresh_target(cid, "dc_motion", node.id, phrase)
             if isinstance(t, StepResult):
+                t.motions += n_up
                 return t
             target = t.point_rb
             if kind == "reach":
@@ -598,7 +755,7 @@ class Steps:
             if fail.gate is not None:
                 self.guard.record(node.id, gate_id, spec.fingerprint(), False, fail.gate.failure_code)
             return fail
-        n_before = 1
+        n_before = 1 + n_up
         if kind == "place" and target is not None:
             self.place_goal[_k(phrase or "_place")] = spec.goal_rb()  # type: ignore[assignment]
         if gate_id == "C2_pregrasp" and hand and phrase and motion is not None:
@@ -614,31 +771,28 @@ class Steps:
         return r
 
     async def _verify(self, cid: str | None, tool: str, node_id: str, hand: str, ctx: _Reach) -> tuple[VerifyResult | None, GateResult, Vec3]:
-        """C2 (R4 HERO): palm by FK vs the pre-grasp point of the RE-PERCEIVED object. An ambiguous / low-confidence
-        re-locate fails with ``AMBIGUOUS_REPERCEIVE`` (R9: ask the user); a NotFound one (the hand may hide the object)
-        scores the palm against the pre-motion point but may only PASS: otherwise ``TARGET_NOT_REPERCEIVED`` and
-        ``v`` is None, so no correction is ever commanded from a stale target."""
+        """C2 (R4 HERO): palm by FK vs the pre-grasp point of the RE-PERCEIVED object. A re-locate with several
+        candidates is associated with the object by position (:meth:`_track`: the one candidate within
+        ``perception.track_radius_m`` of where the object was before the motion; never asked, never guessed). A
+        NotFound, low-confidence or unassociated re-locate (the hand may hide the object) scores the palm against the
+        pre-motion point but may only PASS: otherwise ``TARGET_NOT_REPERCEIVED`` and ``v`` is None, so no correction
+        is ever commanded from a stale or doubtful target."""
         state = await self.d.state.read()
         r = await self._locate_once(cid, ctx.phrase)
-        p = self.cfg.perception
         h = self.cfg.hero
         thr = {"tol_m": self.cfg.tolerances.position_m, "pass_m": h.pass_m, "ik_max_m": h.ik_max_m, "abort_m": h.abort_m}
         stale = False
         goal: Vec3 | None = None
-        if isinstance(r, TargetObs) and not r.is_ambiguous(p.min_confidence, p.ambiguity_margin) and r.confidence >= p.min_confidence:
+        r = self._track(ctx.phrase, r) if isinstance(r, TargetObs) else r
+        if isinstance(r, TargetObs):
             obj, src = r.point_rb, "re-perceived"
             self.targets[_k(ctx.phrase)] = r
             self.fresh.add(_k(ctx.phrase))
             if ctx.goal_of is not None:  # a pick: the grasp re-planned on the re-perceived object
                 obj, goal = ctx.goal_of(r)
                 src = "re-perceived, grasp re-planned"
-        elif isinstance(r, TargetObs):
-            g = self._verdict(cid, "C2_pregrasp", node_id, None, threshold=thr, code="AMBIGUOUS_REPERCEIVE",
-                              measured={"score": r.confidence, "second_score": r.second_score, "n_candidates": r.n_candidates},
-                              note=f"re-perceived '{ctx.phrase}' is ambiguous / low confidence: never guessed")  # fmt: skip
-            return None, g, ctx.spec.target_rb or (0.0, 0.0, 0.0)
         else:
-            obj, src, stale = ctx.spec.target_rb or (0.0, 0.0, 0.0), "pre-motion point (re-locate failed; may only confirm a pass)", True
+            obj, src, stale = ctx.spec.target_rb or (0.0, 0.0, 0.0), "pre-motion point (not re-perceived for sure; may only confirm a pass)", True
         pre = goal if goal is not None else pregrasp_point(obj, ctx.standoff, _approach_of(ctx.motion))
         palm = state.palm_rb.get(hand)  # type: ignore[call-overload]
         if palm is None:
@@ -660,6 +814,41 @@ class Steps:
                           threshold=thr, code=code)  # fmt: skip
         return v, g, obj
 
+    def _track(self, phrase: str, r: TargetObs) -> TargetObs | None:
+        """The re-perceived object after a motion of the ARM (the base did not move): ``r`` when it is not doubtful;
+        with several distinct candidates, the ONE within ``perception.track_radius_m`` of where the object was (its
+        last accepted point); None when the score is low, nothing or more than one candidate is that close (the caller
+        then treats the object as not re-perceived: a pass may be confirmed, no correction is driven).
+
+        Example:
+            >>> st = Steps(None, None, None, None, None)
+            >>> a = TargetObs(phrase="box", point_rb=(0.4, -0.15, 0.3), extents_m=(0.05, 0.05, 0.05), confidence=0.5, frame_id="a", stamp=0)
+            >>> st.targets["box"] = a
+            >>> two = a.model_copy(update={"point_rb": (0.4, 0.3, 0.3), "confidence": 0.52, "second_score": 0.5, "n_candidates": 2,
+            ...     "evidence": {"candidates": [{"score": 0.52, "point_rb": [0.4, 0.3, 0.3], "extents_m": [0.05, 0.05, 0.05]},
+            ...                                 {"score": 0.5, "point_rb": [0.41, -0.14, 0.3], "extents_m": [0.05, 0.05, 0.05]}]}})
+            >>> st._track("box", two).point_rb, st._track("box", two.model_copy(update={"confidence": 0.05}))
+            ((0.41, -0.14, 0.3), None)
+        """
+        from agentic_humanoids.taskloop.perceive.verify import same_object
+
+        p = self.cfg.perception
+        code = self._doubt(r)[0]
+        if code is None:
+            return r
+        prev = self.targets.get(_k(phrase))
+        if code == "LOW_CONFIDENCE" or prev is None:
+            return None
+        cands = [c for c in (r.evidence or {}).get("candidates") or [] if isinstance(c, dict) and c.get("point_rb") is not None]
+        near = [c for c in cands if math.dist(c["point_rb"], prev.point_rb) <= p.track_radius_m and float(c.get("score", 0)) >= p.min_confidence]
+        if not near or any(not same_object(near[0], c, p.same_object_overlap, p.same_object_margin_m) for c in near[1:]):
+            return None
+        c = max(near, key=lambda c: float(c.get("score", 0)))
+        ext = c.get("extents_m")
+        return r.model_copy(update={"point_rb": tuple(float(x) for x in c["point_rb"]), "extents_m": tuple(ext) if ext else r.extents_m,
+                                    "confidence": float(c.get("score", r.confidence)), "second_score": None, "n_candidates": 1,
+                                    "evidence": {**r.evidence, "tracked_from": [round(x, 3) for x in prev.point_rb]}})  # fmt: skip
+
     async def _correct_loop(self, cid: str | None, tool: str, node_id: str, hand: str, max_corrections: int | None) -> StepResult:
         """R4 HERO + R2: verify; inside the window correct (own IK below ``ik_max_m``, else regenerate with the shifted
         goal) and verify again, bounded by the retry guard (and ``max_corrections`` when given)."""
@@ -673,22 +862,20 @@ class Steps:
                 return StepResult(ok=True, text=f"palm {v.norm_m * 100:.1f} cm from the pre-grasp point of '{ctx.phrase}' "
                                   f"(tol {v.tol_m * 100:.1f} cm) after {n} correction(s)", gate=g, motions=motions)  # fmt: skip
             if v is None:
-                if g.failure_code == "AMBIGUOUS_REPERCEIVE":
-                    return self._fail(g, f"'{ctx.phrase}' re-perceived ambiguously after the reach: asking instead of guessing",
-                                      "several candidates / low score", "ask_user which one (KnowNo)", motions=motions, escalate_user=True)  # fmt: skip
                 if g.failure_code == "TARGET_NOT_REPERCEIVED":
                     return self._fail(g, f"'{ctx.phrase}' not re-perceived after the reach (palm {g.measured.get('error_m_vs_pre_motion_point', 0) * 100:.1f} "
                                       "cm from the pre-motion pre-grasp point): no correction from a stale target",
                                       "the hand hides the object, or it moved", "retract / step back, locate again, then verify",
                                       motions=motions)  # fmt: skip
-                return self._fail(g, f"no palm point for the {hand} hand", "state reader without FK", "report_infeasible", motions=motions)
+                return self._fail(g, f"no palm point for the {hand} hand", "state reader without FK",
+                                  "the palm cannot be measured for this hand: use the other hand", motions=motions)  # fmt: skip
             if v.decision == "reapproach":
                 return self._fail(g, f"palm {v.norm_m * 100:.1f} cm off (error {_cm(v.error_rb)}): above the correction window",
                                   "stance / perception error too large for a correction",
                                   "re-locate and re-approach: walk / new stance, or a regenerated reach", motions=motions)  # fmt: skip
             if max_corrections is not None and n >= max_corrections:
-                return self._fail(g, f"palm still {v.norm_m * 100:.1f} cm off after {n} correction(s)", "", "ik_correct again or replan",
-                                  motions=motions)  # fmt: skip
+                return self._fail(g, f"palm still {v.norm_m * 100:.1f} cm off after {n} correction(s)", "", "ik_correct again, or re-locate "
+                                  "and reach again", motions=motions)  # fmt: skip
             mode = "regenerate" if v.decision == "regenerate" else "ik_correct"
             s0 = ctx.spec.goal_shift_rb
             shift = (s0[0] + v.shift_rb[0], s0[1] + v.shift_rb[1], s0[2] + v.shift_rb[2])
@@ -744,15 +931,24 @@ class Steps:
             ...                     {"dx_m": 3.0, "dy_m": 0, "dyaw_deg": 0})).failure.failure_code
             'OUT_OF_BOUNDS'
         """
-        if args.get("object") and any(args.get(a) is None for a in ("dx_m", "dy_m", "dyaw_deg")):
-            return await self._walk_to(cid, node, args)
-        if any(args.get(a) is None for a in ("dx_m", "dy_m", "dyaw_deg")):
-            return self._refused(cid, node.id, node.gate or "motion_done", "BAD_WALK", "walk needs dx_m, dy_m and dyaw_deg, or 'object' "
-                                 "(a located object) to walk to", suggestion="give the three numbers, or object + stance_for")  # fmt: skip
-        w = WalkSpec(dx_m=float(args["dx_m"]), dy_m=float(args["dy_m"]), dyaw_deg=float(args["dyaw_deg"]))
+        nums = [args.get(a) for a in ("dx_m", "dy_m", "dyaw_deg")]
+        empty = all(v is None for v in nums) or all(not v for v in nums)  # no numbers, or placeholder zeros
+        n_up, stop = await self._stand_up(cid, "walk", node.id, "before walking")
+        if stop is not None:
+            return stop
+        if args.get("object") and (empty or any(v is None for v in nums)):  # the walk is computed from the perceived point
+            r = await self._walk_to(cid, node, args)
+            r.motions += n_up
+            return r
+        if empty:
+            return self._refused(cid, node.id, node.gate or "motion_done", "EMPTY_WALK", "a walk with no object and no (or all-zero) "
+                                 "dx_m / dy_m / dyaw_deg moves nothing", suggestion="walk with object + stance_for (code computes the "
+                                 "walk from the located object), or real numbers")  # fmt: skip
+        w = WalkSpec(dx_m=float(nums[0] or 0.0), dy_m=float(nums[1] or 0.0), dyaw_deg=float(nums[2] or 0.0))
         gate_id = node.gate or "motion_done"
         fail, res, extra, fp = await self._walk_motion(cid, node, gate_id, w)
         if fail is not None:
+            fail.motions += n_up
             return fail
         done = f"walked ({w.dx_m:g}, {w.dy_m:g}) m, {w.dyaw_deg:g} deg"
         if extra is not None and extra.get("measured_dx_m") is not None:
@@ -760,13 +956,14 @@ class Steps:
         r = await self.eval_gate(cid, "walk", node, gate_id, args.get("object"), res, done, measured_extra=extra,
                                  stance=(args["stance_for"], args.get("hand")) if args.get("stance_for") else None)  # fmt: skip
         self.guard.record(node.id, gate_id, fp, r.ok, r.gate.failure_code if r.gate else None)
-        r.motions += 1
+        r.motions += 1 + n_up
         return r
 
     async def explore(self, cid: str | None, node: SubtaskNode, args: dict[str, Any]) -> StepResult:
         """The ``explore`` tool: Claude's ranked hypotheses + ONE small bounded move (a generated motion with a card),
-        then re-locate and a text visual diff (R10). Caps: moves, displacement, per-move size; a spent budget
-        escalates to the user (level 4). Skipped (no move) when the object is already located and fresh.
+        then re-locate and a text visual diff (R10). Caps per strategy: moves, displacement, per-move size; a spent
+        budget sets ``replan`` (Claude changes the search; a strategy reset restores the budget). Skipped (no move)
+        when the object is already located and fresh.
 
         Example:
             >>> import asyncio
@@ -793,7 +990,8 @@ class Steps:
                                  f"explore budget spent for '{phrase}': {len(steps)} moves, {disp:.2f} m (+{move.displacement_m():.2f})",
                                  {"moves": len(steps), "displacement_m": round(disp, 3)},
                                  {"max_moves": e.max_moves, "max_displacement_m": e.max_displacement_m},
-                                 "ask the user where it is", escalate_user=True)  # fmt: skip
+                                 "this search is spent: replan a different one (other directions, a walk to a new viewpoint)",
+                                 replan=True)  # fmt: skip
         issues = move.check(self.cfg)
         if issues:
             return self._refused(cid, node.id, gate_id, "MOVE_OUT_OF_BOUNDS", "; ".join(issues), {"magnitude": move.magnitude},
@@ -809,6 +1007,9 @@ class Steps:
         dec = self.guard.check(node.id, "explore_motion", fp)
         if not dec.allowed:
             return self._guard_refusal(cid, node.id, gate_id, dec.reason)
+        n_up, stop = await self._stand_up(cid, "explore", node.id, "before the explore move")
+        if stop is not None:
+            return stop
         self.tried.setdefault(node.id, []).append(f"{move.kind} {move.magnitude:g}")
         self.ev.stage(cid, "explore", "approach", "running", f"best guess: {hyps[0].where} ({hyps[0].reason}); move: {spec.text}")
         fail, _, res = await self._run_motion(cid, "explore", node.id, gate_id, spec, f"explore for '{phrase}': {spec.text} (toward: {hyps[0].where})")
@@ -825,9 +1026,9 @@ class Steps:
         after = r.frame_id if isinstance(r, TargetObs) else r.frame_id
         diff = await self.d.perceiver.visual_diff(before, after) if after else "no new frame"
         steps.append(ExploreStep(index=len(steps), level=3 if walk else 2, hypotheses=hyps, move=move, result=r, visual_diff=diff))
-        res = self._c0(cid, node.id, gate_id, phrase, r, tried)
+        res = await self._c0(cid, node.id, gate_id, phrase, r, tried, "explore")
         res.text = f"after {spec.text}: {res.text}; view: {diff}"[:600]
-        res.motions = 1
+        res.motions = 1 + n_up
         return res
 
     # ------------------------------------------------------------------ pick: grasp plan, ground reach, rise
@@ -884,8 +1085,8 @@ class Steps:
         """Plan the grasp of ``t`` (the grasp track's ``plan_grasp``; the hand pinned to ``hand``, else to the hand of
         the object's earlier plan, else the planner's choice), with ``probe`` also the ground reach's R7 check of
         the grasp height (:meth:`_reach_probe`); log the ``grasp_planned`` verdict, show the plan; returns ``(plan,
-        result)``: a passing result when feasible, else a failure (infeasible / unreachable = ask / report, R9:
-        never force a grasp the plan refuses)."""
+        result)``: a passing result when feasible, else a failure for Claude (infeasible / unreachable: the reason and
+        what would change it; a grasp the plan refuses is never forced, and the user is never asked)."""
         k = _k(phrase)
         pin = hand or self.grasp_hand.get(k)
         ext = [round(x, 3) for x in t.extents_m] if t.extents_m else None
@@ -896,7 +1097,8 @@ class Steps:
         except Exception as e:  # noqa: BLE001 - a planner error is a failure for Claude, never an assumed grasp
             g = self._verdict(cid, gate_id, node_id, False, code="GRASP_PLAN_ERROR", source="grasp_plan", note=f"{type(e).__name__}: {e}"[:200])
             self.ev.stage(cid, tool, "plan", "failed", f"grasp planner error: {type(e).__name__}: {e}"[:300], "grasp plan")
-            return None, self._fail(g, f"grasp planner error: {type(e).__name__}: {e}"[:250], "grasp planner unavailable", "report_infeasible")
+            return None, self._fail(g, f"grasp planner error: {type(e).__name__}: {e}"[:250], "grasp planner unavailable",
+                                    "re-locate the object (a fresh measured size / pose) and plan again")  # fmt: skip
         nums = plan_numbers(plan)
         thr: dict[str, Any] = {"aperture_max_m": nums["aperture_max_m"]}
         meas = {**{k2: v for k2, v in nums.items() if k2 != "aperture_max_m"}, "target_rb": [round(x, 3) for x in t.point_rb], "extents_m": ext}
@@ -907,7 +1109,8 @@ class Steps:
                           {**nums, "target_rb": t.point_rb})  # fmt: skip
             self.grasp.pop(k, None)
             return plan, self._fail(g, f"no feasible grasp of '{phrase}': {reason}"[:300], reason,
-                                    "ask_user (e.g. place it on a table) or report_infeasible; never force a grasp", escalate_user=True)  # fmt: skip
+                                    "the size comes from the view: re-locate from a closer / other viewpoint and plan again, or the "
+                                    "other hand; never force a grasp")  # fmt: skip
         gp = nums["grasp_point_rb"]
         desc = (f"{nums['hand']} hand, {nums['grasp_type']} grasp from the {nums['approach']}, grasp point {_p(tuple(gp))} m, palm yaw "
                 f"{nums['palm_yaw_deg']} deg, aperture {nums['aperture_needed_m']} of {nums['aperture_max_m']} m, contacts "
@@ -922,10 +1125,10 @@ class Steps:
                 self.ev.stage(cid, tool, "plan", "failed", f"grasp fits ({desc}) but the ground reach cannot get there: {note}"[:400],
                               "grasp plan", {**nums, "target_rb": t.point_rb})  # fmt: skip
                 self.grasp.pop(k, None)
-                return plan, self._fail(g, f"grasp of '{phrase}' fits the hand ({desc}) but is not reachable: {note}"[:400],
-                                        "the grasp point is outside the measured reach of the ground reach",
-                                        "ask_user (e.g. may it be put on a table?) or report_infeasible; never force a reach",
-                                        escalate_user=True)  # fmt: skip
+                return plan, self._fail(g, f"grasp of '{phrase}' is NOT reachable by the ground reach: {note} (the grasp itself fits "
+                                        f"the hand: {desc})"[:500], note[:200],
+                                        "reach that height another way (reach_with dc_motion = a standing reach, another stance); "
+                                        "never force a reach")  # fmt: skip
         self.grasp[k], self.grasp_frame[k], self.grasp_hand[k] = plan, t.frame_id, str(nums["hand"])
         g = self._verdict(cid, gate_id, node_id, True, measured=meas, threshold=thr, source="grasp_plan",
                           note=str(getattr(plan, "reason", "") or ""))  # fmt: skip
@@ -936,7 +1139,8 @@ class Steps:
         """The ``grasp_plan`` tool: fresh target -> ``plan_grasp`` -> (``reach_with`` ground_reach, the default: the
         ground reach's R7 check of the grasp height from the pick stance) -> gate ``grasp_planned`` (no motion). With
         no ``hand`` asked, a plan whose ground reach is infeasible for its hand is re-planned once for the other hand
-        (a search over both hands, each checked; never an assumed grasp). Infeasible / unreachable = ``escalate_user``.
+        (a search over both hands, each checked; never an assumed grasp). Infeasible / unreachable is a failure with
+        its measured reason for Claude (never a question to the user).
 
         Example:
             >>> import asyncio
@@ -948,8 +1152,8 @@ class Steps:
             ...         close_targets={}, expected_contacts=[])
             >>> st = Steps(fakes.FakePerceiver({"box": [t]}), None, None, None, None, grasp_planner=lambda t, hand=None: big)
             >>> r = asyncio.run(st.grasp_plan(None, SubtaskNode(id="g", tool="grasp_plan", gate="grasp_planned"), {"object": "box"}))
-            >>> r.ok, r.failure.failure_code, r.escalate_user
-            (False, 'GRASP_INFEASIBLE', True)
+            >>> r.ok, r.failure.failure_code, r.replan, "ask" in r.failure.suggestion
+            (False, 'GRASP_INFEASIBLE', False, False)
         """
         phrase = args["object"]
         k = _k(phrase)
@@ -972,7 +1176,11 @@ class Steps:
         if res2.ok:
             res2.text = f"{res2.text} ({why}: {res.gate.deciding.note})"[:600]
             return res2
-        res.text = f"{res.text}; {other} hand: {res2.text}"[:600]
+        n1 = res.gate.deciding.note
+        n2 = res2.gate.deciding.note if res2.gate is not None else res2.text
+        res.text = f"grasp of '{phrase}' is NOT reachable by the ground reach with either hand. {first}: {n1}; {other}: {n2}"[:600]
+        if res.failure is not None:
+            res.failure = res.failure.model_copy(update={"likely_cause": f"{first}: {n1}; {other}: {n2}"[:300], "tried": [f"{first} hand", f"{other} hand"]})
         return res
 
     async def _fresh_plan(self, cid: str | None, tool: str, node_id: str, phrase: str) -> tuple[TargetObs, Any] | StepResult:
@@ -1089,8 +1297,12 @@ class Steps:
         phrase = args["object"]
         k = _k(phrase)
         gate_id = node.gate or "C2_pregrasp"
+        n_up, stop = await self._stand_up(cid, "ground_reach", node.id, "the ground reach starts from standing")
+        if stop is not None:
+            return stop
         fp = await self._fresh_plan(cid, "ground_reach", node.id, phrase)
         if isinstance(fp, StepResult):
+            fp.motions += n_up
             return fp
         t, plan = fp
         hand = str(plan.hand)
@@ -1117,7 +1329,7 @@ class Steps:
                                 standoff_m=getattr(plan, "standoff_m", None), seed=n or None, **upd)  # fmt: skip
         except ValidationError as e:
             return self._refused(cid, node.id, gate_id, "MOTION_KIND_MISSING", f"ground_reach motion spec refused: {e.errors()[0]['msg']}"[:250],
-                                 suggestion="the reach track's ground_reach motion kind is not in this build: report_infeasible")  # fmt: skip
+                                 suggestion="the ground_reach motion kind is not in this build: reach another way (dc_motion reach)")  # fmt: skip
         prev = self.last_spec.get(node.id)
         if prev is not None:
             spec = spec.model_copy(update={"attempt_of": prev.fingerprint()})
@@ -1152,14 +1364,14 @@ class Steps:
 
         self.reach[hand] = _Reach(spec, motion, phrase, 0.0, goal_of)  # type: ignore[arg-type]
         r = await self._correct_loop(cid, "ground_reach", node.id, hand, None)
-        r.motions += 1
+        r.motions += 1 + n_up
         return r
 
     async def _back_off(self, cid: str | None, tool: str, node_id: str, hand: str, phrase: str | None, why: str,
                         open_hand: bool = True) -> tuple[int, StepResult | None]:  # fmt: skip
         """Authored recovery after a missed / slipped grasp (R2, ``pick.back_off_on_miss``): open the hand (card) and,
         when crouched, stand up empty (DreamControl ``rise`` from the measured pose), so the recovery edge re-locates
-        from a standing view. Returns ``(motions, stop)`` (``stop``: a rejection = the task ends)."""
+        from a standing view. Returns ``(motions, stop)`` (``stop``: a rejection / safety stop = the run ends)."""
         if not self.lcfg.pick.back_off_on_miss:
             return 0, None
         n = 0
@@ -1171,19 +1383,71 @@ class Steps:
             n += 1
             self.holding[hand] = False
             self.ev.stage(cid, tool, "release", "ok" if res.completed else "failed", f"{hand} hand opened" if res.completed else f"open failed: {res.note}")
-        if self.crouched.get(hand):
-            try:
-                st = await self.d.state.read()
-                spec = DCMotionSpec(text=self.lcfg.pick.rise_empty_text.format(hand=hand), kind="rise", hand=hand,  # type: ignore[arg-type]
-                                    **self._plan_spec_fields(None, st))  # fmt: skip
-            except ValidationError:
-                return n, None
-            fail, _, res2 = await self._run_motion(cid, tool, node_id, "motion_done", spec, f"stand up empty ({why})")
-            if res2 is not None and res2.approved:
-                self.crouched[hand] = False
+        m, stop = await self._rise_from_crouch(cid, tool, node_id, hand, why)
+        return n + m, stop
+
+    async def _rise_from_crouch(self, cid: str | None, tool: str, node_id: str, hand: str, why: str) -> tuple[int, StepResult | None]:
+        """Stand up from the crouch of ``hand``'s ground reach (DreamControl ``rise`` from the MEASURED joints; the
+        hand keeps what it holds). Returns ``(motions, stop)``; ``stop`` = a rejection / safety stop."""
+        if not self.crouched.get(hand):
+            return 0, None
+        try:
+            st = await self.d.state.read()
+            text = (self.lcfg.pick.rise_text.format(obj="object", hand=hand) if self.holding.get(hand)
+                    else self.lcfg.pick.rise_empty_text.format(hand=hand))  # fmt: skip
+            spec = DCMotionSpec(text=text, kind="rise", hand=hand, **self._plan_spec_fields(None, st))  # type: ignore[arg-type]
+        except ValidationError:
+            return 0, None
+        fail, _, res2 = await self._run_motion(cid, tool, node_id, "motion_done", spec, f"stand up ({why})", expect_contact=bool(self.holding.get(hand)))
+        n = 0
+        if res2 is not None and res2.approved:
+            self.crouched[hand] = False
+            n = 1
+        if fail is not None and fail.stop:
+            return n, fail
+        return n, None
+
+    async def _stand_up(self, cid: str | None, tool: str, node_id: str, why: str) -> tuple[int, StepResult | None]:
+        """Authored (R2): a walk, an explore move, a standing reach and a new ground reach all start from standing;
+        when the robot is still crouched after a ground reach, stand up first. Returns ``(motions, stop)``.
+
+        Example:
+            >>> import asyncio
+            >>> asyncio.run(Steps(None, None, None, None, None)._stand_up(None, "walk", "w", "before walking"))
+            (0, None)
+        """
+        n = 0
+        for hand in [h for h, v in self.crouched.items() if v]:
+            m, stop = await self._rise_from_crouch(cid, tool, node_id, hand, why)
+            n += m
+            if stop is not None:
+                return n, stop
+        return n, None
+
+    async def reset_posture(self, cid: str | None) -> tuple[int, StepResult | None]:
+        """Authored posture reset at a strategy reset: a hand that is down in a crouch opens (whatever it holds is
+        set down where it is, on its support, never dropped from height) and the robot stands up, so the new strategy
+        starts standing with a free view. A hand that holds something while STANDING keeps it (the new plan may start
+        from ``holding``). Returns ``(motions, stop)`` (``stop``: a rejection / safety stop ends the run).
+
+        Example:
+            >>> import asyncio
+            >>> asyncio.run(Steps(None, None, None, None, None).reset_posture(None))
+            (0, None)
+        """
+        n = 0
+        for hand in [h for h, v in self.crouched.items() if v]:
+            if self.holding.get(hand):
+                self.ev.stage(cid, "reflect", "release", "running", f"strategy reset: open the {hand} hand (crouched, the object stays on its support)")
+                res = await self.d.hands.approve_and_act(HandCommand(hand=hand, action="open"), f"open the {hand} Inspire hand (strategy reset)")  # type: ignore[arg-type]
+                if res.stop == "rejected":
+                    return n, StepResult(ok=False, text=f"the user rejected 'open {hand}'", stop="rejected")
                 n += 1
-            if fail is not None and fail.stop == "rejected":
-                return n, fail
+                self.holding[hand] = False
+            m, stop = await self._rise_from_crouch(cid, "reflect", "strategy_reset", hand, "strategy reset")
+            n += m
+            if stop is not None:
+                return n, stop
         return n, None
 
     async def rise(self, cid: str | None, node: SubtaskNode, args: dict[str, Any]) -> StepResult:
@@ -1206,7 +1470,7 @@ class Steps:
                                 **self._plan_spec_fields(None, st))  # fmt: skip
         except ValidationError as e:
             return self._refused(cid, node.id, gate_id, "MOTION_KIND_MISSING", f"rise motion spec refused: {e.errors()[0]['msg']}"[:250],
-                                 suggestion="the reach track's rise motion kind is not in this build: report_infeasible")  # fmt: skip
+                                 suggestion="the rise motion kind is not in this build: lift with dc_motion kind retract instead")  # fmt: skip
         reach = self.reach.get(hand)
         spec = spec.model_copy(update={"attempt_of": reach.spec.fingerprint() if reach else None})
         # R12 key: the rise request + the reach it stands up from (not the measured start joints, which differ every read)
@@ -1329,6 +1593,9 @@ class Steps:
         from agentic_humanoids.taskloop.perceive.verify import check_lift
 
         gt, pc = self.lcfg.gates, self.lcfg.pick
+        if hand is None:  # a C5 node without a hand: the hand of the object's grasp plan, else the hand that holds
+            hand = (getattr(self.grasp.get(_k(phrase)), "hand", None) if phrase else None) or next((h for h, v in self.holding.items() if v), None)
+            hand = str(hand) if hand else None
         reads: list[list[float]] = []
         state = None
         for i in range(pc.lift_sustain_reads):
@@ -1377,7 +1644,7 @@ class Steps:
                 self.pick_retries[k] = self.pick_retries.get(k, 0) + 1
         res = self._fail(g, txt, "slipped out of the hand" if not force_ok else "held, but the camera does not confirm it left its support",
                          "re-locate, re-plan the grasp, retry with a change" if not force_ok else
-                         "keep holding; look again (locate) or ask_user; never open the hand at height")  # fmt: skip
+                         "keep holding; look again (locate, then the C5 check); never open the hand at height")  # fmt: skip
         res.motions = motions
         return res
 
@@ -1414,7 +1681,7 @@ class Steps:
                 g = self._verdict(cid, gate_id, node.id, None, code="NO_OBJECT", note="no object to check")
                 return self._fail(g, f"{gate_id}: no object to check", "the node names no object", "add an object input")
             r, tried = await self._locate_retries(cid, tool, ph)
-            c0 = self._c0(cid, node.id, "C0_target_fresh", ph, r, tried)
+            c0 = await self._c0(cid, node.id, "C0_target_fresh", ph, r, tried, tool)
             if not c0.ok or gate_id in ("C0_target_fresh", "explore_found"):
                 c0.text = f"{done_text}; {c0.text}"
                 return c0
@@ -1494,4 +1761,4 @@ class Steps:
             g = self._verdict(cid, gate_id, node.id, None, code="NO_REACH", note="C2 needs a reach toward an object with a hand")
             return self._fail(g, "C2 needs a reach toward an object with a hand", "", "dc_motion kind reach with object and hand")
         g = self._verdict(cid, gate_id, node.id, None, code="UNKNOWN_GATE")
-        return self._fail(g, f"gate {gate_id} cannot be evaluated here", "", "replan with another gate")
+        return self._fail(g, f"gate {gate_id} cannot be evaluated here", "", "replan with another gate", replan=True)

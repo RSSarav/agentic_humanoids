@@ -100,7 +100,9 @@ class TargetObs(AHModel):
     evidence: dict[str, Any] = Field(default_factory=dict)
 
     def is_ambiguous(self, min_confidence: float, margin: float) -> bool:
-        """R9 KnowNo: low confidence, or a second candidate within ``margin`` of the best -> ask, never guess.
+        """R9: low confidence, or a second candidate within ``margin`` of the best (raw detector candidates; the C0
+        gate first merges detections of the same physical object, ``perceive.verify.distinct_candidates``, and the
+        task loop resolves real doubt by sensing: never by guessing, never by asking).
 
         Example: see the class docstring.
         """

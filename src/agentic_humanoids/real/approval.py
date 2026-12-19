@@ -165,8 +165,10 @@ class ApprovalGate:
         poll_s: file fallback: how often the answer file is checked. timeout_s: None = wait forever; else a rejection
         after it. ui_url: the UI server (default ``$AH_UI_URL``; ``""``: none, file protocol only). long_poll_s /
         connect_timeout_s: one long-poll request (``real.bringup.approval_long_poll_s`` / ``approval_connect_timeout_s``).
-        auto_approve: :func:`sim_auto_approve`'s note: every card is approved by the run after ``auto_delay_s`` (the
-        card stays visible that long), ``by: sim auto-approve``. None (always, for a real robot): a person answers.
+        auto_approve: :func:`sim_auto_approve`'s note: every MOTION card is approved by the run after ``auto_delay_s``
+        (the card stays visible that long), ``by: sim auto-approve``. None (always, for a real robot): a person
+        answers. A QUESTION card (``needs_answer=True``, or the ``ask_user`` tool) is never auto-approved: an
+        approval is not an answer, so it waits for a person's typed answer like on a real robot.
 
     :meth:`ask_async` waits without polling: it long-polls ``GET <ui_url>/api/approval/<id>/wait`` (the server answers
     the moment ``POST /api/approval/<id>`` arrives, from an in-memory :class:`asyncio.Event`); without a server, or
@@ -196,7 +198,7 @@ class ApprovalGate:
         return read_mode(self.run_dir, self.default_on)
 
     def ask(self, tool: str, args: dict[str, Any], summary: str, details: dict[str, Any] | None = None,
-            always: bool = False) -> tuple[bool, str | None]:
+            always: bool = False, needs_answer: bool = False) -> tuple[bool, str | None]:
         """``(approved, note)``; returns at once (approved) when approval mode is off, unless the step moves the robot
         (``details["moves_robot"]`` true; ``always=True`` is the same rule and sets it): then the card is always shown
         and only the user's answer (or the timeout, a rejection) ends the wait. Init / Stand / executed motions all
@@ -208,13 +210,14 @@ class ApprovalGate:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(self.ask_async(tool, args, summary, details, always))
+            return asyncio.run(self.ask_async(tool, args, summary, details, always, needs_answer))
         raise RuntimeError("ApprovalGate.ask() called inside a running event loop: await ask_async() instead")
 
     async def ask_async(self, tool: str, args: dict[str, Any], summary: str, details: dict[str, Any] | None = None,
-                        always: bool = False) -> tuple[bool, str | None]:  # fmt: skip
+                        always: bool = False, needs_answer: bool = False) -> tuple[bool, str | None]:  # fmt: skip
         """See :meth:`ask`. Cancelling the awaiting task closes the card (``approval_result`` rejected, ``by: run
-        stopped``) and re-raises.
+        stopped``) and re-raises. ``needs_answer`` (always true for the ``ask_user`` tool): a question card, whose
+        answer is the typed note; sim auto-approve never answers it.
 
         Example:
             >>> import tempfile, threading
@@ -223,9 +226,20 @@ class ApprovalGate:
             >>> t = threading.Timer(0.05, lambda: write_answer(run, "a0", "approved", "go")); t.start()
             >>> asyncio.run(g.ask_async("stand", {}, "stand", always=True)), g.via
             ((True, 'go'), 'file')
+
+        A sim run (auto-approve) approves a motion card by itself but waits for a person on a question:
+            >>> sim = ApprovalGate(EventEmitter(MemorySink(), "r"), run, poll_s=0.01, ui_url="", auto_approve="sim: auto-approved", auto_delay_s=0.0)
+            >>> asyncio.run(sim.ask_async("walk", {}, "walk", always=True)), sim.via
+            ((True, 'sim: auto-approved'), 'sim')
+            >>> t = threading.Timer(0.05, lambda: write_answer(run, "a1", "approved", "the left one")); t.start()
+            >>> asyncio.run(sim.ask_async("ask_user", {}, "Which box?", always=True)), sim.via
+            ((True, 'the left one'), 'file')
         """
+        needs_answer = needs_answer or tool == "ask_user"
         if always:
             details = {**(details or {}), "moves_robot": True}
+        if needs_answer and self.auto_approve:
+            details = {**(details or {}), "answer": "a person must type it: sim auto-approve never answers a question"}
         must = bool((details or {}).get("moves_robot"))
         if not self.on and not must:
             return True, None
@@ -239,7 +253,7 @@ class ApprovalGate:
         log.info("approval %s asked: %s (%s)", aid, summary[:200], tool)
         t0 = time.monotonic()
         try:
-            decision, note, by = await self._answer(aid, must, t0)
+            decision, note, by = await self._answer(aid, must, t0, needs_answer)
         except asyncio.CancelledError:
             self.em.emit("approval_result", approval_id=aid, decision="rejected", by="run stopped", note="the run was stopped",
                          wait_s=round(time.monotonic() - t0, 2))  # fmt: skip
@@ -278,8 +292,8 @@ class ApprovalGate:
             return self._checked(aid, a, None, "file")
         return self._checked(aid, a.get("decision"), a.get("note"), "file")
 
-    async def _answer(self, aid: str, must: bool, t0: float) -> tuple[str, str | None, str]:
-        if self.auto_approve:  # sim robot only (sim_auto_approve)
+    async def _answer(self, aid: str, must: bool, t0: float, needs_answer: bool = False) -> tuple[str, str | None, str]:
+        if self.auto_approve and not needs_answer:  # sim robot only (sim_auto_approve); a question is never auto-answered
             await asyncio.sleep(self.auto_delay_s)
             self.via = "sim"
             return "approved", self.auto_approve, "sim auto-approve"

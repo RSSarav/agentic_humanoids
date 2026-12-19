@@ -4,11 +4,13 @@
 # calibrated: calibrate the gate thresholds from the gate log (<run>/gate_verdicts.jsonl, R13) before trusting them.
 config_version: 1
 
-turns:                        # Claude's decisions (one catalogue tool call per reply, JSON protocol)
-  max_turns: 60               # Claude decisions per task (the wall clock of configs/taskloop.yaml also applies)
-  max_invalid_replies: 3      # replies in a row that are not an allowed catalogue call -> the task fails
-  max_plan_attempts: 4        # plan_graph replies before the first accepted graph (static check failures count)
-  max_user_questions: 4       # ask_user cards per task; past it the task ends as escalated
+turns:                        # Claude's decisions (one catalogue tool call per reply, JSON protocol). Every budget here is
+                              # PER STRATEGY: when one is spent a new strategy starts (taskloop README "Strategy
+                              # reset": fresh look, counters restart, a different plan); none of them ends the task
+  max_turns: 60               # Claude decisions per strategy (the per-strategy wall clock of configs/taskloop.yaml also applies)
+  max_invalid_replies: 3      # replies in a row that are not an allowed catalogue call -> a new strategy
+  max_plan_attempts: 4        # plan_graph replies refused by the static check in a row -> a new strategy
+  max_user_questions: 4       # only with autonomy.ask_user true (configs/taskloop.yaml): ask_user cards per strategy
   auto_advance: false         # true: a node whose inputs are complete runs without asking Claude (GaP runtime mode);
                               # false: Claude advances every node (it sees each step's feedback first, R3).
                               # Authored recovery (R2) always runs complete nodes without Claude.
@@ -70,6 +72,14 @@ pick:                         # pick with a planned grasp (tools grasp_plan / gr
   ground_reach_text: "crouch down and reach the {obj} on the floor with the {hand} hand, {grasp} grasp"
   rise_text: "stand up holding the {obj} in the {hand} hand"
   rise_empty_text: "stand up with the {hand} hand open"
+
+safety:                       # what ends a run besides success and the user's Stop: a state the robot cannot continue from
+  fall_tilt_deg: 45.0         # IMU roll / pitch beyond this after a motion = the robot fell -> safety stop
+  soft_stop_ends_run: auto    # a monitor breach soft-stops the motion (R8). auto: the run ends when that stop is the
+                              # controller's exit (configs/taskloop_motion.yaml stream.stop_on_breach: ctrl_c, Init is
+                              # needed again) and goes on when it is planner_idle (the robot stands); always | never
+  max_executor_errors: 3      # motions in a row that could not be sent at all (controller not in walk mode, copy
+                              # failed, robot tool missing) = a controller fault -> the run ends
 
 robot_io:                     # a real run's robot I/O (taskloop.wiring); dry runs use none of it
   lowstate: stream            # stream: scripts/real/robot/lowstate_stream.py over the run's ssh link (read-only, ~25 Hz;

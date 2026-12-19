@@ -1,9 +1,11 @@
 """Wiring of the task loop into the live UI run (``scripts/real/ui_run.py``): which implementation of each Protocol a
 run gets, the user-question card, and the no-stream executor of dry runs.
 
-* :class:`UiUserAsker` (R9 KnowNo, ``ask_user``): a question card through the run's ``real.approval.ApprovalGate``
-  (the page's approval card: the answer is typed in the note box, Approve sends it, Reject = no answer). The card is
-  always shown (``always=True``), whatever the approval mode.
+* :class:`UiUserAsker` (``ask_user``; used only when ``autonomy.ask_user`` is switched on, the default loop never
+  asks): a question card through the run's ``real.approval.ApprovalGate`` (the page's approval card: the answer is
+  typed in the note box, Approve sends it, Reject = no answer). The card is always shown (``always=True``), whatever
+  the approval mode, and a sim run's auto-approve never answers it (``needs_answer=True``: an approval is not an
+  answer; it waits for a person).
 * :class:`NoStreamExecutor` / :class:`NoStreamHandActuator`: every motion / hand action still gets its always-asked
   approval card, but nothing is sent to the robot (dry runs, and real runs without ``--execute stream``).
 * :func:`build_deps`: the live classes of the tracks:
@@ -68,7 +70,8 @@ class UiUserAsker:
         details = {"question": question, "options": ", ".join(options) if options else None,
                    "evidence": (evidence or {}).get("evidence") if evidence else None,
                    "how to answer": "type the answer in the note box, then Approve (Reject = no answer). Nothing moves."}  # fmt: skip
-        ok, note = await self.approval.ask_async("ask_user", {"question": question}, f"Claude asks: {question}", details, always=True)
+        ok, note = await self.approval.ask_async("ask_user", {"question": question}, f"Claude asks: {question}", details, always=True,
+                                                 needs_answer=True)  # fmt: skip
         if not ok:
             return None
         return (note or "").strip() or ("yes" if not options else None)
@@ -236,7 +239,7 @@ def live_components(w: WiringContext, backend: Any = None) -> dict[str, Any]:
 
     pcfg = load_perceive_config()  # configs/taskloop_perceive.yaml (incl. vlm_locate: scores, timeout, grid)
     ranker = vlm = None
-    with contextlib.suppress(Exception):  # no LLM configured: no hypotheses, no Claude box (the loop then asks the user)
+    with contextlib.suppress(Exception):  # no LLM configured: no hypotheses, no Claude box (doubt then needs another viewpoint)
         ranker = ClaudeHypothesisRanker.from_settings()
     if ranker is not None:  # the same LLM backend draws the VLM-fallback box (locate method=claude)
         vlm = ClaudeBoxLocator(ranker.backend, pcfg.vlm_locate)
@@ -255,14 +258,15 @@ def live_components(w: WiringContext, backend: Any = None) -> dict[str, Any]:
             "lidar": lidar}  # fmt: skip
 
 
-def make_brain() -> ClaudeBrain:
-    """Claude through ``configs/llm.yaml`` (built on its first turn).
+def make_brain(cfg: TaskloopConfig | None = None) -> ClaudeBrain:
+    """Claude through ``configs/llm.yaml`` (built on its first turn); ``cfg`` decides the system prompt
+    (``autonomy.ask_user``: off = the prompt never mentions asking).
 
     Example:
-        >>> make_brain().name
-        'llm'
+        >>> make_brain().name, "ask_user" in make_brain().system
+        ('llm', False)
     """
-    return ClaudeBrain()
+    return ClaudeBrain(cfg=cfg)
 
 
 def build_deps(w: WiringContext, backend: Any = None) -> LoopDeps:
@@ -289,7 +293,7 @@ def build_deps(w: WiringContext, backend: Any = None) -> LoopDeps:
         why = "dry run" if w.dry_run else "not streaming (--execute is not stream)"
         executor, hands = NoStreamExecutor(w.approval, why), NoStreamHandActuator(w.approval, why)
     return LoopDeps(perceiver=c["perceiver"], state=c["state"], generator=c["generator"], executor=executor, hands=hands,
-                    asker=UiUserAsker(w.approval), brain=make_brain(), monitor=c["monitor"], lidar=c.get("lidar"))  # fmt: skip
+                    asker=UiUserAsker(w.approval), brain=make_brain(w.cfg), monitor=c["monitor"], lidar=c.get("lidar"))  # fmt: skip
 
 
 async def aclose(w: WiringContext) -> None:
