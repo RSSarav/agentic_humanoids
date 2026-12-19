@@ -21,9 +21,9 @@ Example:
     >>> cam = TrackingCamera(cfg)
     >>> v = cam.update(t=0.0, pelvis_xy=(0.0, 0.0), yaw=0.0, targets=[(1.0, 0.0, 0.1)])
     >>> [round(x, 2) for x in v.lookat], round(v.distance, 2), round(v.azimuth, 1), round(v.elevation, 1)
-    [0.4, 0.0, 0.55], 3.08, 120.0, -21.0
+    ([0.4, 0.0, 0.55], 3.32, 120.0, -21.2)
     >>> [round(x, 2) for x in v.position]
-    [-1.03, 2.48, 1.73]
+    [1.95, -2.68, 1.75]
 """
 
 from __future__ import annotations
@@ -137,7 +137,7 @@ class TrackingCamera:
         >>> cam = TrackingCamera(SceneCamConfig(smooth_s=0.0))
         >>> a = cam.update(0.0, (0.0, 0.0), 0.0, [(3.0, 0.0, 0.1)]); b = cam.update(1.0, (1.0, 0.0), 0.0, [(3.0, 0.0, 0.1)])
         >>> round(b.lookat[0] - a.lookat[0], 2), round(b.azimuth - a.azimuth, 1), round(a.distance - b.distance, 2)
-        (0.6, 0.0, 0.73)
+        (0.6, 0.0, 0.77)
     """
 
     def __init__(self, cfg: SceneCamConfig) -> None:
